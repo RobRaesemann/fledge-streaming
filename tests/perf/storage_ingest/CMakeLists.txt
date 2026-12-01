@@ -20,12 +20,15 @@ cmake_minimum_required(VERSION 3.5)
 #   BENCH_HAVE_APPEND_COUNTERS=ON  StorageApi::getReadingAppendCounters() exists:
 #                    copy the server decode / re-encode counters into the results
 #   BENCH_HAVE_APPEND_STATS=ON     StorageClient::getLastAppendStats() exists
+#   BENCH_HAVE_BINARY_DIRECT=ON    plugin_reading_append_binary exists: time it and
+#                    report the arm (json / binary-envelope / binary-direct) in notes
 
 project(storage_ingest_bench CXX)
 
 set(BENCH_OPT_FLAGS "-O2 -g" CACHE STRING "Optimisation flags for the benchmark")
 option(BENCH_HAVE_APPEND_COUNTERS "Use StorageApi::getReadingAppendCounters()" OFF)
 option(BENCH_HAVE_APPEND_STATS "Use StorageClient::getLastAppendStats()" OFF)
+option(BENCH_HAVE_BINARY_DIRECT "Time plugin_reading_append_binary and report the append arm" OFF)
 set(CMAKE_CXX_FLAGS "-std=c++14 ${BENCH_OPT_FLAGS} -pthread")
 set(CMAKE_BUILD_TYPE "" CACHE STRING "unused, flags come from BENCH_OPT_FLAGS" FORCE)
 
@@ -96,6 +99,9 @@ function(add_bench name client_objects)
 		BENCH_OPT_FLAGS="${BENCH_OPT_FLAGS}")
 	if(BENCH_HAVE_APPEND_COUNTERS)
 		target_compile_definitions(${name} PRIVATE BENCH_HAVE_APPEND_COUNTERS=1)
+	endif()
+	if(BENCH_HAVE_BINARY_DIRECT)
+		target_compile_definitions(${name} PRIVATE BENCH_HAVE_BINARY_DIRECT=1)
 	endif()
 	if(BENCH_HAVE_APPEND_STATS)
 		target_compile_definitions(${name} PRIVATE BENCH_HAVE_APPEND_STATS=1)

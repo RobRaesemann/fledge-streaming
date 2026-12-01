@@ -42,6 +42,27 @@ batch as JSON and stays on JSON. `--format` of the harness simply sets
 `FLEDGE_READING_FORMAT` before the client is created, and the server records
 the Content-Type it received in the `content_type` column.
 
+### Binary appends: envelope or direct
+
+A storage plugin may export the optional `plugin_reading_append_binary`
+(`C/common/include/reading_append_binary.h`; sqlitelb does). The storage
+service then hands it the decoded readings and builds no JSON at all. With
+`FLEDGE_BINARY_DIRECT=0` in the environment of the storage service, or with a
+plugin that lacks the entry point, the decoded readings are re-encoded as the
+JSON envelope as described above. That gives three arms from one build:
+
+    ./storage_ingest_bench --format json   ...                          # json
+    FLEDGE_BINARY_DIRECT=0 ./storage_ingest_bench --format binary ...   # binary-envelope
+    ./storage_ingest_bench --format binary ...                          # binary-direct
+
+The server child inherits the variable from the harness. Built with
+`-DBENCH_HAVE_BINARY_DIRECT=ON` the harness records which arm really ran in
+the notes (`append_arm=json|binary-envelope|binary-direct|binary-mixed`,
+`prod_binary_direct_requests`, `prod_binary_direct_declined`): the `path`
+column is `binary` for both binary arms. `binary-mixed` means the plugin
+declined some batches (content it leaves to its JSON code, e.g. strings with
+backslashes) and those went through the envelope after all.
+
 ## Build
 
 Needs a built Fledge tree (`FLEDGE_ROOT`) for the shared libraries and plugins.
@@ -71,6 +92,7 @@ plugin is `dlopen`ed at run time from `$FLEDGE_ROOT/plugins/storage/<name>/`.
 | `BENCH_OPT_FLAGS` | `-O2 -g` | optimisation flags (`-std=c++14` is always added) |
 | `BENCH_HAVE_APPEND_COUNTERS` | `OFF` | use `StorageApi::getReadingAppendCounters()` |
 | `BENCH_HAVE_APPEND_STATS` | `OFF` | use `StorageClient::getLastAppendStats()` |
+| `BENCH_HAVE_BINARY_DIRECT` | `OFF` | the tree has `plugin_reading_append_binary`: time it as plugin time and add `append_arm=...` to the notes (needs `BENCH_HAVE_APPEND_COUNTERS`) |
 
 To measure another worktree, build that worktree, then build the harness from
 this directory against it. All three must describe the same tree, or the

@@ -116,6 +116,11 @@
  *      The server child copies its atomics into the shared mapping, see
  *      copyProductCounters(). They then fill server_decode_us_per_reading and
  *      server_reencode_us_per_reading.
+ *  BENCH_HAVE_BINARY_DIRECT    The optional plugin_reading_append_binary entry point
+ *      exists (reading_append_binary.h): time it like plugin_reading_append and
+ *      report how the binary appends reached the plugin. Run with
+ *      FLEDGE_BINARY_DIRECT=0 in the environment for the binary-envelope arm.
+ *      Needs BENCH_HAVE_APPEND_COUNTERS.
  *  BENCH_HAVE_APPEND_STATS     StorageClient::getLastAppendStats() exists.
  *      The client sums encodeSec / requestSec per append, see appendOne.
  */
@@ -408,6 +413,8 @@ struct Shared {
 	atomic<uint64_t>	prodJsonRequests, prodBinaryRequests, prodBinaryRejected;
 	atomic<uint64_t>	prodReadingsDecoded, prodBodyBytes;
 	atomic<uint64_t>	prodDecodeNs, prodReencodeNs, prodPluginNs, prodHandlerNs;
+	atomic<uint64_t>	prodDirectRequests, prodDirectDeclined, prodDirectEnvelopes;
+	atomic<uint64_t>	prodDirectEnabled, prodDirectSupported;
 
 	atomic<uint64_t>	logErrors;	// ERROR / FATAL log messages in the server
 	char			contentType[128];
@@ -426,6 +433,8 @@ struct Counters {
 	uint64_t prodValid, prodJsonRequests, prodBinaryRequests, prodBinaryRejected;
 	uint64_t prodReadingsDecoded, prodBodyBytes;
 	uint64_t prodDecodeNs, prodReencodeNs, prodPluginNs, prodHandlerNs;
+	uint64_t prodDirectRequests, prodDirectDeclined, prodDirectEnvelopes;
+	uint64_t prodDirectEnabled, prodDirectSupported;
 };
 
 static Counters snapshotCounters()
@@ -447,6 +456,9 @@ static Counters snapshotCounters()
 	c.prodReadingsDecoded = s->prodReadingsDecoded; c.prodBodyBytes = s->prodBodyBytes;
 	c.prodDecodeNs = s->prodDecodeNs; c.prodReencodeNs = s->prodReencodeNs;
 	c.prodPluginNs = s->prodPluginNs; c.prodHandlerNs = s->prodHandlerNs;
+	c.prodDirectRequests = s->prodDirectRequests; c.prodDirectDeclined = s->prodDirectDeclined;
+	c.prodDirectEnvelopes = s->prodDirectEnvelopes;
+	c.prodDirectEnabled = s->prodDirectEnabled; c.prodDirectSupported = s->prodDirectSupported;
 	return c;
 }
 
@@ -504,6 +516,31 @@ static int appendTrampoline(PLUGIN_HANDLE handle, const char *payload)
 	return rval;
 }
 
+#if BENCH_HAVE_BINARY_DIRECT
+static int (*g_realAppendBinary)(PLUGIN_HANDLE, const std::vector<Reading *>&) = NULL;
+
+/*
+ * Times plugin_reading_append_binary: serialise + inserts + commit. A batch
+ * the plugin declines is not an append: the JSON append that follows is
+ * counted by appendTrampoline, but the time spent here is plugin time.
+ */
+static int appendBinaryTrampoline(PLUGIN_HANDLE handle, const std::vector<Reading *>& readings)
+{
+	uint64_t t0 = nowNs();
+	int rval = g_realAppendBinary(handle, readings);
+	uint64_t t1 = nowNs();
+	g_shared->appendNs += t1 - t0;
+	if (rval == READING_APPEND_BINARY_DECLINED)
+		return rval;
+	if (rval < 0)
+		g_shared->appendErrors++;
+	else
+		g_shared->appendRows += (uint64_t)rval;
+	g_shared->appendCalls++;
+	return rval;
+}
+#endif
+
 /* Times plugin_readingStream and counts the readings it was handed */
 static int streamTrampoline(PLUGIN_HANDLE handle, ReadingStream **readings, bool commit)
 {
@@ -560,6 +597,12 @@ static void copyProductCounters()
 	s->prodReencodeNs = c.reencodeNs.load();
 	s->prodPluginNs = c.pluginNs.load();
 	s->prodHandlerNs = c.handlerNs.load();
+#if BENCH_HAVE_BINARY_DIRECT
+	s->prodDirectRequests = c.binaryDirectRequests.load();
+	s->prodDirectDeclined = c.binaryDirectDeclined.load();
+	s->prodDirectEnvelopes = c.binaryDirectEnvelopes.load();
+	s->prodDirectEnabled = g_serverApi->getBinaryDirect() ? 1 : 0;
+#endif
 	s->prodValid = 1;
 #endif
 }
@@ -605,6 +648,14 @@ static void serverMain(const Options& o, const string& dir)
 
 	g_realAppend = plugin->readingsAppendPtr;
 	plugin->readingsAppendPtr = appendTrampoline;
+#if BENCH_HAVE_BINARY_DIRECT
+	if (plugin->readingsAppendBinaryPtr)
+	{
+		g_realAppendBinary = plugin->readingsAppendBinaryPtr;
+		plugin->readingsAppendBinaryPtr = appendBinaryTrampoline;
+		g_shared->prodDirectSupported = 1;
+	}
+#endif
 	if (plugin->readingStreamPtr)
 	{
 		g_realStream = plugin->readingStreamPtr;
@@ -1569,6 +1620,22 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 						(double)(c1.prodBodyBytes - c0.prodBodyBytes) / n,
 						(double)(c1.prodPluginNs - c0.prodPluginNs) / 1e3 / n,
 						(double)(c1.prodHandlerNs - c0.prodHandlerNs) / 1e3 / n));
+#if BENCH_HAVE_BINARY_DIRECT
+				// Which of the three arms this was: json, binary-envelope
+				// (FLEDGE_BINARY_DIRECT=0 or no entry point) or binary-direct
+				uint64_t direct = c1.prodDirectRequests - c0.prodDirectRequests;
+				uint64_t declined = c1.prodDirectDeclined - c0.prodDirectDeclined;
+				r.notes.push_back(fmt("append_arm=%s binary_direct_enabled=%llu "
+						"plugin_has_binary_append=%llu prod_binary_direct_requests=%llu "
+						"prod_binary_direct_declined=%llu prod_binary_direct_envelopes=%llu",
+						bin == 0 ? "json" : (direct == bin ? "binary-direct" :
+							(direct == 0 && declined == 0 ? "binary-envelope" : "binary-mixed")),
+						(unsigned long long)c1.prodDirectEnabled,
+						(unsigned long long)c1.prodDirectSupported,
+						(unsigned long long)direct,
+						(unsigned long long)declined,
+						(unsigned long long)(c1.prodDirectEnvelopes - c0.prodDirectEnvelopes)));
+#endif
 			}
 		}
 	}

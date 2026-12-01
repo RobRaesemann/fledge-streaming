@@ -13,7 +13,14 @@
 #include <connection_manager.h>
 #include <sqlite_common.h>
 #include <reading_stream.h>
+#include <reading_append_binary.h>
+#include <reading_binary_codec.h>
+#include <rapidjson/reader.h>
+#include <rapidjson/writer.h>
+#include <rapidjson/stringbuffer.h>
 #include <random>
+#include <sstream>
+#include <cstring>
 
 // 1 enable performance tracking
 #define INSTRUMENT	0
@@ -1167,6 +1174,557 @@ int sleep_time_ms = 0;
 		);
 
 #endif
+
+	return row;
+}
+
+/*
+ * ---- Direct append of decoded readings (plugin_reading_append_binary) ----
+ *
+ * appendReadings(const char *) above receives the JSON payload
+ *
+ *   { "readings" : [ <Reading::toJSON()>, ... ] }
+ *
+ * parses it with RapidJSON and stores, for each reading, the formatted
+ * user_ts, the asset code and the "reading" member as RapidJSON writes it
+ * back out. appendReadingsBinary() below must store exactly the same rows
+ * from the Reading objects without that payload ever existing.
+ *
+ * The stored text is not what Reading::toJSON() produced but what survives
+ * a RapidJSON parse and rewrite of it (numbers are reformatted, strings are
+ * unescaped and re-escaped), and toJSON() itself is lossy and, for some
+ * content, wrong: floats are printed with "%.10f" into a 100 byte buffer,
+ * arrays of floats with 6 significant digits, NaN and infinity as text that
+ * is not JSON, a backslash in a string is only sometimes escaped and control
+ * characters never are. Rather than model all of that, the direct path
+ *
+ *  - writes with the same RapidJSON Writer the JSON path uses, so escaping
+ *    and number formatting are that of the JSON path by construction;
+ *  - produces every number by formatting it exactly as toJSON() does and
+ *    running that text through the same RapidJSON number parser;
+ *  - only handles names and strings for which the toJSON() escaping
+ *    followed by the JSON parse is provably the identity: no backslash and
+ *    no byte below 0x20;
+ *  - declines the whole batch (nothing stored, READING_APPEND_BINARY_DECLINED)
+ *    for anything else. The caller then submits the batch as the JSON
+ *    payload, whatever that does with it, including failing to parse.
+ */
+namespace {
+
+typedef Writer<StringBuffer>	DirectWriter;
+
+/**
+ * True if the toJSON() escaping of this name or string value followed by a
+ * JSON parse gives back the same bytes: Reading::escape() and
+ * DatapointValue::escape() then only put a backslash before each double
+ * quote, which the parser removes again. Bytes of 0x80 and above are
+ * passed through unchanged, and unvalidated, by both.
+ */
+inline bool directSafeString(const char *s, size_t len)
+{
+	if (len > 0x7fffffffUL)
+	{
+		return false;
+	}
+	for (size_t i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		if (c < 0x20 || c == '\\')
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Write a number given the text toJSON() has for it: parse that text with
+ * the RapidJSON number parser, as parsing the payload does, and hand the
+ * result to the writer as an integer or a double, whichever the parser
+ * made of it.
+ *
+ * @return	false if the text is not a JSON number (the payload would
+ *		not have parsed)
+ */
+inline bool directWriteNumber(Reader& reader, const char *text, DirectWriter& writer)
+{
+	StringStream ss(text);
+	return !reader.Parse(ss, writer).IsError();
+}
+
+/**
+ * Write one element of an array of floats. toString() formats these with
+ * operator<< of an ostringstream in its default state (6 significant
+ * digits, "nan" and "inf" for the values JSON cannot express), so do the
+ * same and let the number parser decide what that text is.
+ */
+inline bool directWriteArrayFloat(Reader& reader, double d, DirectWriter& writer)
+{
+	ostringstream ss;
+	ss << d;
+	return directWriteNumber(reader, ss.str().c_str(), writer);
+}
+
+/**
+ * Write the value of a datapoint as the JSON path would store it.
+ *
+ * @return	false if the batch must be declined
+ */
+bool directWriteValue(Reader& reader, DatapointValue& value, DirectWriter& writer, string& scratch)
+{
+	switch (value.getType())
+	{
+	case DatapointValue::T_STRING:
+		{
+			const string str = value.toStringValue();
+			if (!directSafeString(str.data(), str.size()))
+			{
+				return false;
+			}
+			writer.String(str.data(), (SizeType)str.size());
+			return true;
+		}
+	case DatapointValue::T_INTEGER:
+		// "%ld" parses to the same integer whatever its size and sign
+		writer.Int64(value.toInt());
+		return true;
+	case DatapointValue::T_FLOAT:
+		scratch.clear();
+		if (!ReadingBinaryCodec::appendFloatJSON(scratch, value.toDouble()))
+		{
+			return false;
+		}
+		return directWriteNumber(reader, scratch.c_str(), writer);
+	case DatapointValue::T_FLOAT_ARRAY:
+		{
+			vector<double> *arr = value.getDpArr();
+			if (!arr)
+			{
+				return false;
+			}
+			writer.StartArray();
+			for (double d : *arr)
+			{
+				if (!directWriteArrayFloat(reader, d, writer))
+				{
+					return false;
+				}
+			}
+			writer.EndArray();
+			return true;
+		}
+	case DatapointValue::T_2D_FLOAT_ARRAY:
+		{
+			vector<vector<double> *> *rows = value.getDp2DArr();
+			if (!rows)
+			{
+				return false;
+			}
+			writer.StartArray();
+			for (vector<double> *row : *rows)
+			{
+				if (!row)
+				{
+					return false;
+				}
+				writer.StartArray();
+				for (double d : *row)
+				{
+					if (!directWriteArrayFloat(reader, d, writer))
+					{
+						return false;
+					}
+				}
+				writer.EndArray();
+			}
+			writer.EndArray();
+			return true;
+		}
+	case DatapointValue::T_DP_DICT:
+	case DatapointValue::T_DP_LIST:
+		{
+			bool isDict = value.getType() == DatapointValue::T_DP_DICT;
+			vector<Datapoint *> *children = value.getDpVec();
+			if (!children)
+			{
+				return false;
+			}
+			if (isDict)
+				writer.StartObject();
+			else
+				writer.StartArray();
+			for (Datapoint *child : *children)
+			{
+				if (!child)
+				{
+					return false;
+				}
+				if (isDict)
+				{
+					// The members of a list are written without their names
+					const string name = child->getName();
+					if (!directSafeString(name.data(), name.size()))
+					{
+						return false;
+					}
+					writer.Key(name.data(), (SizeType)name.size());
+				}
+				if (!directWriteValue(reader, child->getData(), writer, scratch))
+				{
+					return false;
+				}
+			}
+			if (isDict)
+				writer.EndObject();
+			else
+				writer.EndArray();
+			return true;
+		}
+	case DatapointValue::T_IMAGE:
+	case DatapointValue::T_DATABUFFER:
+		{
+			// A quoted "__DPIMAGE:..." / "__DATABUFFER:..." string that
+			// toString() does not escape
+			const string text = value.toString();
+			if (text.size() < 2 || text[0] != '"' || text[text.size() - 1] != '"')
+			{
+				return false;
+			}
+			const char *inner = text.data() + 1;
+			size_t len = text.size() - 2;
+			if (!directSafeString(inner, len) || memchr(inner, '"', len) != NULL)
+			{
+				return false;
+			}
+			writer.String(inner, (SizeType)len);
+			return true;
+		}
+	default:
+		return false;
+	}
+}
+
+/**
+ * Write the "reading" member of a reading: the object of its datapoints.
+ *
+ * @return	false if the batch must be declined
+ */
+bool directWriteReading(Reader& reader, Reading *reading, DirectWriter& writer, string& scratch)
+{
+	vector<Datapoint *>& datapoints = reading->getReadingData();
+	writer.StartObject();
+	for (Datapoint *dp : datapoints)
+	{
+		if (!dp)
+		{
+			return false;
+		}
+		const string name = dp->getName();
+		if (!directSafeString(name.data(), name.size()))
+		{
+			return false;
+		}
+		writer.Key(name.data(), (SizeType)name.size());
+		if (!directWriteValue(reader, dp->getData(), writer, scratch))
+		{
+			return false;
+		}
+	}
+	writer.EndObject();
+	return true;
+}
+
+} // namespace
+
+/**
+ * Append a set of decoded readings to the readings table: the direct
+ * counterpart of appendReadings(const char *) for the optional
+ * plugin_reading_append_binary entry point, see reading_append_binary.h.
+ *
+ * The control flow deliberately mirrors appendReadings(const char *): one
+ * transaction, multi-row inserts of APPEND_BATCH_SIZE readings through one
+ * prepared statement and the remainder one row at a time through another,
+ * the same handling of invalid dates and empty asset codes (including what
+ * a skipped reading does to a multi-row insert), the same retries, errors
+ * and return value. The differences are that the prepared statements are
+ * always finalised and the write counter always released when it returns.
+ *
+ * @param readings	The readings, owned by the caller
+ * @return	The number of readings added, -1 on error or
+ *		READING_APPEND_BINARY_DECLINED if nothing was stored and the
+ *		batch must be submitted as the JSON payload
+ */
+int Connection::appendReadingsBinary(const vector<Reading *>& readings)
+{
+int           row = 0;
+sqlite3_stmt *stmt = NULL, *batch_stmt = NULL;
+int           sqlite3_resut;
+
+// Retry mechanism
+int retries = 0;
+int sleep_time_ms = 0;
+
+	for (Reading *reading : readings)
+	{
+		if (!reading)
+		{
+			return READING_APPEND_BINARY_DECLINED;
+		}
+	}
+
+	/*
+	 * What is bound to the statement that is being built. The text has
+	 * to stay in place until the statement has been stepped: it is bound
+	 * without being copied.
+	 */
+	vector<string>	readingText(APPEND_BATCH_SIZE);
+	vector<char>	userTsText((size_t)APPEND_BATCH_SIZE * LEN_BUFFER_DATE);
+	const char	*asset_code = "";
+	const char	*lastReading = "";
+	string		scratch, userTs;
+	StringBuffer	buffer;
+	DirectWriter	writer(buffer);
+	Reader		reader;
+
+	enum RowState { ROW_ADD, ROW_SKIP, ROW_DECLINE };
+
+	/*
+	 * Work out what to store for a reading in slot `slot` of the texts
+	 * above: the same steps in the same order as the JSON path.
+	 */
+	auto prepareRow = [&](Reading *reading, int slot) -> RowState
+	{
+		const string& asset = reading->getAssetName();
+		if (!directSafeString(asset.data(), asset.size()))
+		{
+			return ROW_DECLINE;
+		}
+
+		// Handles - user_ts: the text toJSON() puts in the payload
+		char *formatted_date = &userTsText[(size_t)slot * LEN_BUFFER_DATE];
+		memset(formatted_date, 0, LEN_BUFFER_DATE);
+		userTs = reading->getAssetDateUserTime(Reading::FMT_DEFAULT);
+		userTs.append("+00:00");
+		if (!directSafeString(userTs.data(), userTs.size()) || userTs.find('"') != string::npos
+				|| userTs.compare("now()") == 0)
+		{
+			return ROW_DECLINE;
+		}
+		if (! formatDate(formatted_date, LEN_BUFFER_DATE, userTs.c_str()) )
+		{
+			raiseError("appendReadings", "Invalid date |%s|", userTs.c_str());
+			return ROW_SKIP;
+		}
+
+		// Handles - asset_code
+		asset_code = asset.c_str();
+		if (asset.empty())
+		{
+			Logger::getLogger()->warn("Sqlitelb appendReadings - empty asset code value, row is ignored");
+			return ROW_SKIP;
+		}
+
+		// Handles - reading
+		buffer.Clear();
+		writer.Reset(buffer);
+		if (!directWriteReading(reader, reading, writer, scratch))
+		{
+			return ROW_DECLINE;
+		}
+		const char *text = buffer.GetString();
+		if (strchr(text, '\'') != NULL)
+		{
+			readingText[slot] = escape(text);
+		}
+		else
+		{
+			readingText[slot].assign(text, buffer.GetSize());
+		}
+		lastReading = readingText[slot].c_str();
+		return ROW_ADD;
+	};
+
+	const char *sql_cmd="INSERT INTO  " READINGS_DB_NAME_BASE ".readings ( user_ts, asset_code, reading ) VALUES  (?,?,?)";
+	string cmd = sql_cmd;
+	for (int i = 0; i < APPEND_BATCH_SIZE - 1; i++)
+	{
+		cmd.append(", (?,?,?)");
+	}
+
+	sqlite3_prepare_v2(dbHandle, sql_cmd, strlen(sql_cmd), &stmt, NULL);
+	sqlite3_prepare_v2(dbHandle, cmd.c_str(), cmd.length(), &batch_stmt, NULL);
+
+	// Leave with the transaction rolled back and everything released
+	auto abandon = [&](int rval) -> int
+	{
+		sqlite3_exec(dbHandle, "ROLLBACK TRANSACTION", NULL, NULL, NULL);
+		m_writeAccessOngoing.fetch_sub(1);
+		if (stmt != NULL)
+		{
+			sqlite3_finalize(stmt);
+		}
+		if (batch_stmt != NULL)
+		{
+			sqlite3_finalize(batch_stmt);
+		}
+		return rval;
+	};
+
+	// Step a prepared statement, retrying while the database is locked
+	auto stepWithRetries = [&](sqlite3_stmt *statement)
+	{
+		retries =0;
+		sleep_time_ms = 0;
+
+		// Retry mechanism in case SQLlite DB is locked
+		do {
+			sqlite3_resut = sqlite3_step(statement);
+
+			if (sqlite3_resut == SQLITE_LOCKED  )
+			{
+				sleep_time_ms = PREP_CMD_RETRY_BASE + ((retries / 2 ) * (random() %  PREP_CMD_RETRY_BACKOFF));
+				retries++;
+
+				Logger::getLogger()->info("SQLITE_LOCKED - record :%d: - retry number :%d: sleep time ms :%d:" ,row ,retries ,sleep_time_ms);
+
+				std::this_thread::sleep_for(std::chrono::milliseconds(sleep_time_ms));
+			}
+			if (sqlite3_resut == SQLITE_BUSY)
+			{
+				ostringstream threadId;
+				threadId << std::this_thread::get_id();
+
+				sleep_time_ms = PREP_CMD_RETRY_BASE + ((retries / 2 ) * (random() %  PREP_CMD_RETRY_BACKOFF));
+				retries++;
+
+				Logger::getLogger()->info("SQLITE_BUSY - thread :%s: - record :%d: - retry number :%d: sleep time ms :%d:", threadId.str().c_str() ,row, retries, sleep_time_ms);
+
+				std::this_thread::sleep_for(std::chrono::milliseconds(sleep_time_ms));
+			}
+		} while (retries < PREP_CMD_MAX_RETRIES && (sqlite3_resut == SQLITE_LOCKED || sqlite3_resut == SQLITE_BUSY));
+	};
+
+	m_writeAccessOngoing.fetch_add(1);
+	sqlite3_exec(dbHandle, "BEGIN TRANSACTION", NULL, NULL, NULL);
+
+	try {
+		size_t next = 0;
+		size_t nReadings = readings.size();
+		unsigned int nBatches = nReadings / APPEND_BATCH_SIZE;
+		Logger::getLogger()->debug("Write %d readings in %d batches of %d", (int)nReadings, nBatches, APPEND_BATCH_SIZE);
+		for (unsigned int batch = 0; batch < nBatches; batch++)
+		{
+			/*
+			 * A reading that is skipped leaves the last values of the
+			 * multi-row insert unbound, i.e. NULL, as in the JSON path:
+			 * the readings table does not accept that and the append fails.
+			 */
+			int varNo = 1;
+			int slot = 0;
+			for (int readingNo = 0; readingNo < APPEND_BATCH_SIZE; readingNo++)
+			{
+				RowState state = prepareRow(readings[next], slot);
+				if (state == ROW_DECLINE)
+				{
+					return abandon(READING_APPEND_BINARY_DECLINED);
+				}
+				if (state == ROW_ADD)
+				{
+					if (stmt != NULL)
+					{
+						sqlite3_bind_text(batch_stmt, varNo++, &userTsText[(size_t)slot * LEN_BUFFER_DATE], -1, SQLITE_STATIC);
+						sqlite3_bind_text(batch_stmt, varNo++, asset_code, -1, SQLITE_STATIC);
+						sqlite3_bind_text(batch_stmt, varNo++, readingText[slot].c_str(), -1, SQLITE_STATIC);
+					}
+					slot++;
+				}
+				next++;
+			}
+
+			stepWithRetries(batch_stmt);
+
+			if (sqlite3_resut == SQLITE_DONE)
+			{
+				row += APPEND_BATCH_SIZE;
+
+				sqlite3_clear_bindings(batch_stmt);
+				sqlite3_reset(batch_stmt);
+			}
+			else
+			{
+				raiseError("appendReadings","Inserting a row into SQLite using a prepared command - asset_code :%s: error :%s: reading :%s: ",
+					asset_code,
+					sqlite3_errmsg(dbHandle),
+					lastReading);
+
+				return abandon(-1);
+			}
+		}
+
+		Logger::getLogger()->debug("Now do the remaining readings");
+		// Do individual inserts for the remainder of the readings
+		while (next < nReadings)
+		{
+			RowState state = prepareRow(readings[next], 0);
+			if (state == ROW_DECLINE)
+			{
+				return abandon(READING_APPEND_BINARY_DECLINED);
+			}
+			if (state == ROW_ADD && stmt != NULL)
+			{
+				sqlite3_bind_text(stmt, 1, &userTsText[0], -1, SQLITE_STATIC);
+				sqlite3_bind_text(stmt, 2, asset_code, -1, SQLITE_STATIC);
+				sqlite3_bind_text(stmt, 3, readingText[0].c_str(), -1, SQLITE_STATIC);
+
+				stepWithRetries(stmt);
+
+				if (sqlite3_resut == SQLITE_DONE)
+				{
+					row++;
+
+					sqlite3_clear_bindings(stmt);
+					sqlite3_reset(stmt);
+				}
+				else
+				{
+					raiseError("appendReadings","Inserting a row into SQLite using a prepared command - asset_code :%s: error :%s: reading :%s: ",
+						asset_code,
+						sqlite3_errmsg(dbHandle),
+						lastReading);
+
+					return abandon(-1);
+				}
+			}
+			next++;
+		}
+	} catch (...) {
+		// Nothing above is expected to throw. If something does (memory,
+		// a datapoint that cannot be formatted) leave it to the JSON path.
+		return abandon(READING_APPEND_BINARY_DECLINED);
+	}
+
+	sqlite3_resut = sqlite3_exec(dbHandle, "END TRANSACTION", NULL, NULL, NULL);
+	if (sqlite3_resut != SQLITE_OK)
+	{
+		raiseError("appendReadings", "Executing the commit of the transaction :%s:", sqlite3_errmsg(dbHandle));
+		row = -1;
+	}
+	m_writeAccessOngoing.fetch_sub(1);
+
+	if(stmt != NULL)
+	{
+		if (sqlite3_finalize(stmt) != SQLITE_OK)
+		{
+			raiseError("appendReadings","freeing SQLite in memory structure - error :%s:", sqlite3_errmsg(dbHandle));
+		}
+	}
+	if(batch_stmt != NULL)
+	{
+		if (sqlite3_finalize(batch_stmt) != SQLITE_OK)
+		{
+			raiseError("appendReadings","freeing SQLite in memory batch structure - error :%s:", sqlite3_errmsg(dbHandle));
+		}
+	}
 
 	return row;
 }

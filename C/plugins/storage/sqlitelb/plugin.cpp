@@ -24,6 +24,7 @@
 #include <logger.h>
 #include <plugin_exception.h>
 #include <reading_stream.h>
+#include <reading_append_binary.h>
 #include <config_category.h>
 
 using namespace std;
@@ -197,6 +198,28 @@ Connection        *connection = manager->allocate();
 	int result = connection->appendReadings(readings);
 	manager->release(connection);
 	return result;;
+}
+
+/**
+ * Append a batch of decoded readings to the readings buffer.
+ *
+ * Optional entry point, see reading_append_binary.h: the storage service
+ * calls this instead of plugin_reading_append when the readings arrived in
+ * the binary format. Stores exactly what plugin_reading_append stores for
+ * the JSON payload of the same readings.
+ *
+ * @return	Readings added, -1 on error (see plugin_last_error) or
+ *		READING_APPEND_BINARY_DECLINED: nothing was stored, submit the
+ *		batch as JSON through plugin_reading_append
+ */
+int plugin_reading_append_binary(PLUGIN_HANDLE handle, const std::vector<Reading *>& readings)
+{
+ConnectionManager *manager = (ConnectionManager *)handle;
+Connection        *connection = manager->allocate();
+
+	int result = connection->appendReadingsBinary(readings);
+	manager->release(connection);
+	return result;
 }
 
 /**

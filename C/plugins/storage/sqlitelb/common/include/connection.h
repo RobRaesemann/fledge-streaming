@@ -17,6 +17,7 @@
 #include <mutex>
 #include <vector>
 #include <reading_stream.h>
+#include <reading.h>
 #ifndef MEMORY_READING_PLUGIN
 #include <schema.h>
 #endif
@@ -104,6 +105,7 @@ class Connection {
 		bool		get_table_snapshots(const std::string& table, std::string& resultSet);
 #endif
 		int		appendReadings(const char *readings);
+		int		appendReadingsBinary(const std::vector<Reading *>& readings);
 		int 		readingStream(ReadingStream **readings, bool commit);
 		bool		fetchReadings(unsigned long id, unsigned int blksize,
 						std::string& resultSet);

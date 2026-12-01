@@ -40,6 +40,13 @@ class StorageRegistry {
 		void		registerAsset(const std::string& asset, const std::string& url);
 		void		unregisterAsset(const std::string& asset, const std::string& url);
 		void		process(const std::string& payload);
+		/**
+		 * True if process() would queue the payload it is given, i.e.
+		 * somebody has registered an interest in readings. Callers that
+		 * have to build the payload just for process() can skip that
+		 * work when this is false.
+		 */
+		bool		hasReadingRegistrations() const { return m_registrations.size() != 0; };
 		void		processTableInsert(const std::string& tableName, const std::string& payload);
 		void		processTableUpdate(const std::string& tableName, const std::string& payload);
 		void		processTableDelete(const std::string& tableName, const std::string& payload);

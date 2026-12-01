@@ -28,6 +28,7 @@
 #include <string_utils.h>
 #include <reading_binary_codec.h>
 #include <chrono>
+#include <strings.h>
 
 /**
  * Nanoseconds elapsed between two steady clock times, for the append counters
@@ -419,6 +420,14 @@ StorageApi::StorageApi(const unsigned short port, const unsigned int threads, co
 	m_workerPoolSize = poolSize;
 	m_workers.resize(poolSize, NULL);
 	StorageApi::m_instance = this;
+
+	// Binary appends go straight to plugins that can take decoded readings
+	// unless that is turned off, see reading_append_binary.h
+	const char *binaryDirect = getenv(BINARY_DIRECT_ENV);
+	m_binaryDirect = !(binaryDirect && (strcmp(binaryDirect, "0") == 0 ||
+				strcasecmp(binaryDirect, "false") == 0 ||
+				strcasecmp(binaryDirect, "off") == 0 ||
+				strcasecmp(binaryDirect, "no") == 0));
 }
 
 /**
@@ -478,6 +487,12 @@ void StorageApi::initResources()
 {
 	// Initialise workers threads counter
 	m_workers_count = ATOMIC_VAR_INIT(0);
+
+	if (!m_binaryDirect)
+	{
+		Logger::getLogger()->info("%s is off: binary readings appends are always converted to the JSON payload",
+				BINARY_DIRECT_ENV);
+	}
 
 	// Initialise the API entry points
 	m_server->resource[COMMON_ACCESS]["POST"] = commonInsertWrapper;
@@ -996,23 +1011,77 @@ struct timeval	tStart, tEnd;
 	}
 
 	stats.readingAppend++;
+	// Readings decoded from a binary body; freed however this function is left
+	struct DecodedReadings {
+		vector<Reading *>	readings;
+		ReadingAppendCounters&	counters;
+		DecodedReadings(ReadingAppendCounters& c) : counters(c) {};
+		~DecodedReadings() { release(); };
+		void release()
+		{
+			if (readings.empty())
+				return;
+			// Freeing the decoded readings is part of the cost of decoding them
+			auto start = std::chrono::steady_clock::now();
+			for (Reading *reading : readings)
+				delete reading;
+			readings.clear();
+			counters.decodeNs += elapsedNs(start, std::chrono::steady_clock::now());
+		}
+	} decoded(m_appendCounters);
 	try {
 		auto handlerStart = std::chrono::steady_clock::now();
 		payload = request->content.string();
 		m_appendCounters.bodyBytes += payload.size();
+		StoragePlugin *appendPlugin = readingPlugin ? readingPlugin : plugin;
 
-		// The body is JSON unless the client sent the binary readings format
+		/*
+		 * The body is JSON unless the client sent the binary readings format.
+		 * A binary body is decoded and then reaches the plugin in one of two ways:
+		 *
+		 *   direct	the plugin has the optional direct entry point (see
+		 *		reading_append_binary.h) and FLEDGE_BINARY_DIRECT is not 0:
+		 *		the plugin is given the decoded readings. No JSON is built
+		 *		unless something else needs it, see below.
+		 *   envelope	otherwise, or if the plugin declines the direct call: the
+		 *		readings are re-encoded as the JSON payload the client
+		 *		would have sent and the plugin is called exactly as for a
+		 *		JSON body.
+		 */
+		bool direct = false;	// The plugin stored the batch through the direct entry point
+		int rval = 0;
 		auto contentType = request->header.find("Content-Type");
 		if (contentType != request->header.end() &&
 			contentType->second.compare(0, strlen(READINGS_BINARY_CONTENT_TYPE),
 						READINGS_BINARY_CONTENT_TYPE) == 0)
 		{
 			m_appendCounters.binaryRequests++;
-			if (!binaryToJSONEnvelope(payload, responsePayload))
+			if (!decodeBinaryReadings(payload, decoded.readings, responsePayload))
 			{
 				m_appendCounters.binaryRejected++;
 				respond(response, SimpleWeb::StatusCode::client_error_bad_request, responsePayload);
 				return;
+			}
+			if (m_binaryDirect && appendPlugin->hasBinaryAppendSupport())
+			{
+				auto pluginStart = std::chrono::steady_clock::now();
+				rval = appendPlugin->readingsAppendBinary(decoded.readings);
+				m_appendCounters.pluginNs += elapsedNs(pluginStart, std::chrono::steady_clock::now());
+				if (rval == READING_APPEND_BINARY_DECLINED)
+				{
+					m_appendCounters.binaryDirectDeclined++;
+				}
+				else
+				{
+					m_appendCounters.binaryDirectRequests++;
+					direct = true;
+				}
+			}
+			if (!direct)
+			{
+				// Replaces the binary body in payload with the JSON envelope
+				readingsToJSONEnvelope(decoded.readings, payload);
+				decoded.release();
 			}
 		}
 		else
@@ -1020,12 +1089,43 @@ struct timeval	tStart, tEnd;
 			m_appendCounters.jsonRequests++;
 		}
 
-		auto pluginStart = std::chrono::steady_clock::now();
-		int rval = (readingPlugin ? readingPlugin : plugin)->readingsAppend(payload);
-		m_appendCounters.pluginNs += elapsedNs(pluginStart, std::chrono::steady_clock::now());
+		if (!direct)
+		{
+			auto pluginStart = std::chrono::steady_clock::now();
+			rval = appendPlugin->readingsAppend(payload);
+			m_appendCounters.pluginNs += elapsedNs(pluginStart, std::chrono::steady_clock::now());
+		}
 		if (rval != -1)
 		{
-			registry.process(payload);
+			/*
+			 * After a direct append payload is still the binary body. The
+			 * notification registry and the performance monitor work on the
+			 * JSON payload, so build it now if, and only if, one of them is
+			 * going to use it: they then see exactly what the JSON path
+			 * gives them.
+			 */
+			bool havePayload = true;
+			if (direct)
+			{
+				havePayload = false;
+				if (registry.hasReadingRegistrations() || m_perfMonitor->isCollecting())
+				{
+					try {
+						readingsToJSONEnvelope(decoded.readings, payload);
+						m_appendCounters.binaryDirectEnvelopes++;
+						havePayload = true;
+					} catch (exception& e) {
+						// The readings are stored: do not fail the append
+						Logger::getLogger()->error("Readings were appended but the JSON payload "
+								"for notifications could not be built: %s", e.what());
+					}
+				}
+				decoded.release();
+			}
+			if (havePayload)
+			{
+				registry.process(payload);
+			}
 			responsePayload = "{ \"response\" : \"appended\", \"readings_added\" : ";
 			responsePayload += to_string(rval);
 			responsePayload += " }";
@@ -1035,11 +1135,14 @@ struct timeval	tStart, tEnd;
 			{
 				gettimeofday(&tEnd, NULL);
 				m_perfMonitor->collect("Reading Append Rows " +
-						(readingPlugin ? readingPlugin : plugin)->getName(),
+						appendPlugin->getName(),
 						rval);
-				m_perfMonitor->collect("Reading Append PayloadSize " +
-						(readingPlugin ? readingPlugin : plugin)->getName(),
-						(long)payload.length());
+				if (havePayload)
+				{
+					m_perfMonitor->collect("Reading Append PayloadSize " +
+							appendPlugin->getName(),
+							(long)payload.length());
+				}
 				struct timeval diff;
 				timersub(&tEnd, &tStart, &diff);
 				m_perfMonitor->collect("Reading Append Time (ms)", diff.tv_sec * 1000 + diff.tv_usec / 1000);
@@ -1047,7 +1150,7 @@ struct timeval	tStart, tEnd;
 		}
 		else
 		{
-			mapError(responsePayload, (readingPlugin ? readingPlugin : plugin)->lastError());
+			mapError(responsePayload, appendPlugin->lastError());
 			respond(response, SimpleWeb::StatusCode::client_error_bad_request, responsePayload);
 		}
 		m_appendCounters.handlerNs += elapsedNs(handlerStart, std::chrono::steady_clock::now());
@@ -1059,17 +1162,15 @@ struct timeval	tStart, tEnd;
 }
 
 /**
- * Convert a binary readings body (application/x-fledge-readings) into the
- * same JSON envelope that StorageClient sends, so that the plugin, the
- * registry and the statistics see exactly what the JSON path delivers.
+ * Decode a binary readings body (application/x-fledge-readings).
  *
- * @param payload	In: the binary body. Out: the JSON envelope on success
+ * @param payload	The binary body
+ * @param readings	Receives the decoded readings, owned by the caller
  * @param error		Set to an HTTP 400 response body on failure
  * @return bool		True if the body was decoded
  */
-bool StorageApi::binaryToJSONEnvelope(string& payload, string& error)
+bool StorageApi::decodeBinaryReadings(const string& payload, vector<Reading *>& readings, string& error)
 {
-	vector<Reading *> readings;
 	string reason;
 	auto start = std::chrono::steady_clock::now();
 	if (!ReadingBinaryCodec::decode(payload.data(), payload.size(), readings, reason))
@@ -1089,29 +1190,29 @@ bool StorageApi::binaryToJSONEnvelope(string& payload, string& error)
 				payload.size(), reason.c_str());
 		return false;
 	}
-	auto decoded = std::chrono::steady_clock::now();
 	m_appendCounters.readingsDecoded += readings.size();
-
-	// Build exactly the envelope StorageClient sends for the JSON format
-	string json;
-	try {
-		json.reserve(payload.size() + payload.size() / 4 + 64);
-		ReadingBinaryCodec::toJSONEnvelope(readings, json);
-	} catch (...) {
-		for (Reading *reading : readings)
-			delete reading;
-		throw;
-	}
-	auto encoded = std::chrono::steady_clock::now();
-	for (Reading *reading : readings)
-		delete reading;
-	payload.swap(json);
-	auto freed = std::chrono::steady_clock::now();
-
-	// Freeing the decoded readings is part of the cost of decoding them
-	m_appendCounters.decodeNs += elapsedNs(start, decoded) + elapsedNs(encoded, freed);
-	m_appendCounters.reencodeNs += elapsedNs(decoded, encoded);
+	m_appendCounters.decodeNs += elapsedNs(start, std::chrono::steady_clock::now());
 	return true;
+}
+
+/**
+ * Build the same JSON envelope that StorageClient sends from decoded
+ * readings, so that the plugin, the registry and the statistics see exactly
+ * what the JSON path delivers.
+ *
+ * @param readings	The decoded readings, not modified
+ * @param payload	In: the binary body the readings came from (used to
+ *			size the result). Out: the JSON envelope. Unchanged if
+ *			this throws.
+ */
+void StorageApi::readingsToJSONEnvelope(vector<Reading *>& readings, string& payload)
+{
+	auto start = std::chrono::steady_clock::now();
+	string json;
+	json.reserve(payload.size() + payload.size() / 4 + 64);
+	ReadingBinaryCodec::toJSONEnvelope(readings, json);
+	payload.swap(json);
+	m_appendCounters.reencodeNs += elapsedNs(start, std::chrono::steady_clock::now());
 }
 
 /**

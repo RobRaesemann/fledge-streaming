@@ -102,6 +102,9 @@ StoragePlugin::StoragePlugin(const string& name, PLUGIN_HANDLE handle) : Plugin(
 
 	readingsAppendPtr = (int (*)(PLUGIN_HANDLE, const char *))
 				manager->resolveSymbol(handle, "plugin_reading_append");
+	// Optional: direct append of decoded readings, NULL if the plugin lacks it
+	readingsAppendBinaryPtr = (int (*)(PLUGIN_HANDLE, const std::vector<Reading *>&))
+				manager->resolveSymbol(handle, READING_APPEND_BINARY_SYMBOL);
 	readingsFetchPtr = (char * (*)(PLUGIN_HANDLE, unsigned long id, unsigned int blksize))
 				manager->resolveSymbol(handle, "plugin_reading_fetch");
 	readingsRetrievePtr = (char * (*)(PLUGIN_HANDLE, const char *))
@@ -210,6 +213,18 @@ int StoragePlugin::commonDelete(const string& table, const string& payload, cons
 int StoragePlugin::readingsAppend(const string& payload)
 {
 	return this->readingsAppendPtr(instance, payload.c_str());
+}
+
+/**
+ * Call the optional direct append of decoded readings in the plugin, see
+ * reading_append_binary.h. Only call this if hasBinaryAppendSupport().
+ *
+ * @param readings	The decoded readings, owned by the caller
+ * @return	Readings added, -1 on error or READING_APPEND_BINARY_DECLINED
+ */
+int StoragePlugin::readingsAppendBinary(const std::vector<Reading *>& readings)
+{
+	return this->readingsAppendBinaryPtr(instance, readings);
 }
 
 /**

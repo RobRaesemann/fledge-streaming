@@ -166,5 +166,20 @@ class ReadingBinaryCodec {
 		 * @param out		Receives the JSON body
 		 */
 		static void	toJSONEnvelope(const std::vector<Reading *>& readings, std::string& out);
+
+		/**
+		 * Append a float to `out` exactly as DatapointValue::toString()
+		 * formats a T_FLOAT ("%.10f" in a 100 byte buffer, trailing zeros
+		 * removed keeping one digit after the point), which is the text
+		 * Reading::toJSON() puts in the JSON payload. For code that must
+		 * reproduce what a consumer of that payload sees without building
+		 * the payload (e.g. a storage plugin's direct binary append).
+		 *
+		 * @param out	The string to append to
+		 * @param d	The value, may be NaN or infinite ("nan", "inf", ...)
+		 * @return	false, with `out` unchanged, in the degenerate case
+		 *		that only DatapointValue::toString() itself reproduces
+		 */
+		static bool	appendFloatJSON(std::string& out, double d);
 };
 #endif

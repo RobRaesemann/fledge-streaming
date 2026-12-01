@@ -15,6 +15,8 @@
 #include <string>
 #include <reading_stream.h>
 #include <plugin_configuration.h>
+#include <reading_append_binary.h>
+#include <vector>
 
 #define	STORAGE_PURGE_RETAIN_ANY 0x0001U
 #define	STORAGE_PURGE_RETAIN_ALL 0x0002U
@@ -42,6 +44,8 @@ public:
 	int		commonUpdate(const std::string& table, const std::string& payload, const char *schema = nullptr);
 	int		commonDelete(const std::string& table, const std::string& payload, const char *schema = nullptr);
 	int		readingsAppend(const std::string& payload);
+	bool		hasBinaryAppendSupport() { return readingsAppendBinaryPtr != NULL; };
+	int		readingsAppendBinary(const std::vector<Reading *>& readings);
 	char		*readingsFetch(unsigned long id, unsigned int blksize);
 	char		*readingsRetrieve(const std::string& payload);
 	char		*readingsPurge(unsigned long age, unsigned int flags, unsigned long sent);
@@ -73,6 +77,7 @@ private:
         int             (*storageSchemaUpdatePtr)(PLUGIN_HANDLE, const char *, const char *, const char*) = nullptr;
         int             (*storageSchemaDeletePtr)(PLUGIN_HANDLE, const char *, const char *, const char*) = nullptr;
 	int		(*readingsAppendPtr)(PLUGIN_HANDLE, const char *);
+	int		(*readingsAppendBinaryPtr)(PLUGIN_HANDLE, const std::vector<Reading *>&) = nullptr;
 	char		*(*readingsFetchPtr)(PLUGIN_HANDLE, unsigned long id, unsigned int blksize);
 	char		*(*readingsRetrievePtr)(PLUGIN_HANDLE, const char *payload);
 	char		*(*readingsPurgePtr)(PLUGIN_HANDLE, unsigned long age, unsigned int flags, unsigned long sent);

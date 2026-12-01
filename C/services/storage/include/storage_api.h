@@ -95,8 +95,16 @@ struct ReadingAppendCounters {
 	std::atomic<uint64_t>	bodyBytes{0};		// Request body bytes, both formats
 	std::atomic<uint64_t>	decodeNs{0};		// Binary body -> Readings
 	std::atomic<uint64_t>	reencodeNs{0};		// Readings -> JSON envelope for the plugin
-	std::atomic<uint64_t>	pluginNs{0};		// plugin readingsAppend (JSON parse + insert)
+	std::atomic<uint64_t>	pluginNs{0};		// plugin readingsAppend (JSON parse + insert), or the
+							// direct append, plus the JSON append of a declined batch
 	std::atomic<uint64_t>	handlerNs{0};		// whole StorageApi::readingAppend
+	// Binary appends by how they reached the plugin. binaryRequests ==
+	// binaryRejected + binaryDirectRequests + binaryDirectDeclined +
+	// (binary appends converted to the JSON payload without trying direct)
+	std::atomic<uint64_t>	binaryDirectRequests{0};// Stored by the plugin's direct entry point, no JSON payload
+	std::atomic<uint64_t>	binaryDirectDeclined{0};// Plugin declined the direct call: resent as the JSON payload
+	std::atomic<uint64_t>	binaryDirectEnvelopes{0};// Direct appends that still built the JSON payload
+							// afterwards (notifications or performance monitor)
 };
 
 class StorageApi {
@@ -154,6 +162,13 @@ public:
 	StoragePlugin	*getStoragePlugin() { return plugin; };
 	const ReadingAppendCounters&
 			getReadingAppendCounters() const { return m_appendCounters; };
+	/**
+	 * Whether binary appends are handed to the plugin's direct entry
+	 * point when it has one. Initialised from FLEDGE_BINARY_DIRECT
+	 * (default on, "0" turns it off) when the StorageApi is created.
+	 */
+	bool		getBinaryDirect() const { return m_binaryDirect; };
+	void		setBinaryDirect(bool enable) { m_binaryDirect = enable; };
 	StoragePerformanceMonitor
 			*getPerformanceMonitor() { return m_perfMonitor; };
 	void		worker();
@@ -179,7 +194,8 @@ private:
 	void			respond(shared_ptr<HttpServer::Response>, SimpleWeb::StatusCode, const string&);
 	void			internalError(shared_ptr<HttpServer::Response>, const exception&);
 	void			mapError(string&, PLUGIN_ERROR *);
-	bool			binaryToJSONEnvelope(string& payload, string& error);
+	bool			decodeBinaryReadings(const string& payload, std::vector<Reading *>& readings, string& error);
+	void			readingsToJSONEnvelope(std::vector<Reading *>& readings, string& payload);
 	StreamHandler		*streamHandler;
 	StoragePerformanceMonitor
 				*m_perfMonitor;
@@ -192,6 +208,7 @@ private:
 	unsigned int		m_workerPoolSize;
 	bool			m_shutdown;
 	ReadingAppendCounters	m_appendCounters;
+	std::atomic<bool>	m_binaryDirect;
 };
 
 /**

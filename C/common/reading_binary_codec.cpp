@@ -1112,6 +1112,20 @@ void ReadingBinaryCodec::toJSONEnvelope(const vector<Reading *>& readings, strin
 }
 
 /**
+ * Append a float as Reading::toJSON() formats it, see the header
+ */
+bool ReadingBinaryCodec::appendFloatJSON(string& out, double d)
+{
+	size_t mark = out.size();
+	if (!appendFloat(out, d))
+	{
+		out.resize(mark);
+		return false;
+	}
+	return true;
+}
+
+/**
  * Encode a batch of readings, see the header for the contract
  */
 size_t ReadingBinaryCodec::encode(const vector<Reading *>& readings, string& out)

@@ -1377,6 +1377,23 @@ TEST(ReadingBinaryCodecEnvelopeTest, RandomReadings)
 	freeReadings(in);
 }
 
+TEST(ReadingBinaryCodecEnvelopeTest, AppendFloatJSONMatchesToString)
+{
+	// The public helper storage plugins use to reproduce the float text of
+	// Reading::toJSON(): appends, and equals DatapointValue::toString()
+	const double values[] = { 0.0, -0.0, 1.0, -1.0, 1.5, 0.1, 1.0 / 3.0, 1e-10, -1e-11, 5e-11,
+		123456789.125, 1e15, 1e20, 1e28, ldexp(1.0, 93), 1e40, 1e88, 1e89, 1e97, 1e98, 1e99,
+		1e100, -1e100, 1e300, DBL_MAX, -DBL_MAX, DBL_MIN, 4.9e-324, 9007199254740993.0,
+		NAN, -NAN, INFINITY, -INFINITY };
+	for (double d : values)
+	{
+		DatapointValue dv(d);
+		string out = "prefix:";
+		ASSERT_TRUE(ReadingBinaryCodec::appendFloatJSON(out, d)) << d;
+		ASSERT_EQ("prefix:" + dv.toString(), out) << d;
+	}
+}
+
 TEST(ReadingBinaryCodecEnvelopeTest, FloatFormattingMatchesPrintf)
 {
 	// toJSONEnvelope formats floats with integer arithmetic rather than

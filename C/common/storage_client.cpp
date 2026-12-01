@@ -29,8 +29,11 @@
 
 #define INSTRUMENT		0
 // Streaming is currently disabled due to an issue that causes the stream to
-// hang after a period. Set the followign to 1 in order to enable streaming
+// hang after a period. Set the followign to 1 in order to enable streaming.
+// May be overridden at compile time (e.g. -DENABLE_STREAMING=1) by test builds.
+#ifndef ENABLE_STREAMING
 #define ENABLE_STREAMING	0
+#endif
 
 #if INSTRUMENT
 #include <sys/time.h>

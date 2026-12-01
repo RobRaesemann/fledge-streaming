@@ -18,6 +18,29 @@ the harness reaches three private members with `#define private public`.
 | `wire.cpp`, `wire.h` | TCP byte accounting |
 | `run_matrix.sh` | driver: `matrix`, `stream`, `sustained` |
 | `summarize.py` | CSV to markdown median table (Python 3 standard library) |
+| `run_baseline.sh` | the exact driver of the official JSON baseline (before the product change) |
+| `run_post_change.sh` | the same cells and flags after the change: binary, then a JSON control, per run |
+| `run_sustain.sh` | 5 minute flat out runs, JSON and binary, with per 5 s interval rows |
+| `report.py` | merges the CSVs into `results.csv`, median tables, and the PNG charts (matplotlib) |
+
+## The binary readings format (what is being measured)
+
+`StorageClient::readingAppend(vector<Reading *>)` sends JSON unless the binary
+format is selected at run time:
+
+    FLEDGE_READING_FORMAT=json|binary        # environment of the client process; default json
+
+or `StorageClient::setReadingFormat(StorageClient::ReadingFormatBinary)` in code.
+The binary body (`C/common/include/reading_binary_codec.h` documents the wire
+format: magic, version byte, count, one length prefixed record per reading)
+goes to the same keep-alive `POST /storage/reading` with
+`Content-Type: application/x-fledge-readings`. The storage service decodes it
+into Readings, rebuilds the exact JSON envelope the client would have sent and
+calls the plugin as before; a malformed body gets HTTP 400. If a binary append
+is rejected with a 4xx (e.g. an older storage service) the client resends the
+batch as JSON and stays on JSON. `--format` of the harness simply sets
+`FLEDGE_READING_FORMAT` before the client is created, and the server records
+the Content-Type it received in the `content_type` column.
 
 ## Build
 

@@ -229,11 +229,11 @@ def chart_throughput(med, out):
             ax.set_xlabel("readings per append (batch)", color=LIGHT["text2"], fontsize=9)
             ax.set_ylabel("readings / s (median)", color=LIGHT["text2"], fontsize=9)
     handles, labels = axes[0][0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False, fontsize=9,
-               labelcolor=LIGHT["text"])
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.965), ncol=4, frameon=False,
+               fontsize=9, labelcolor=LIGHT["text"])
     fig.suptitle("Storage ingest throughput, closed loop, one client thread", color=LIGHT["text"],
                  fontsize=13, x=0.01, ha="left", y=0.995)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(out, dpi=130)
     plt.close(fig)
 
@@ -270,10 +270,11 @@ def chart_breakdown(med, batch, out):
             ax.set_title(f"{plugin}, {payload}", color=LIGHT["text"], fontsize=10, loc="left")
             ax.set_ylabel("µs per reading" if col == 1 else "", color=LIGHT["text2"], fontsize=9)
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False, fontsize=9, labelcolor=LIGHT["text"])
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.94), ncol=4, frameon=False,
+               fontsize=9, labelcolor=LIGHT["text"])
     fig.suptitle(f"Where the time goes per reading, batch {batch} (closed loop wall time split)",
                  color=LIGHT["text"], fontsize=12, x=0.01, ha="left", y=0.995)
-    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    fig.tight_layout(rect=(0, 0, 1, 0.80))
     fig.savefig(out, dpi=130)
     plt.close(fig)
 

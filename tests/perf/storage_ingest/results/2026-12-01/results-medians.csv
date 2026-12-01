@@ -1,0 +1,69 @@
+series,phase_path,plugin,payload,batch,runs,ok,statuses,rows_verified,content_type,readings_per_s,p50_ms,p99_ms,max_ms,client_cpu_us_per_reading,server_cpu_us_per_reading,body_bytes_per_reading,wire_bytes_per_reading,encode_us_per_reading,server_handler_us_per_reading,server_decode_us_per_reading,server_reencode_us_per_reading,plugin_us_per_reading,json_parse_us_per_reading
+"JSON (baseline, before change)",baseline/json,sqlite,large,1,3,3,OK,yes,none,3396.7,0.2287,1.6688,9.3189,71.036,173.589,8220.4,8457.6,38.693,203.528,,,183.84,11.568
+"JSON (baseline, before change)",baseline/json,sqlite,large,10,3,3,OK,yes,none,6056.3,1.5022,5.9646,9.4537,55.336,81.829,8203.5,8227.3,39.564,93.543,,,81.978,11.131
+"JSON (baseline, before change)",baseline/json,sqlite,large,100,3,3,OK,yes,none,8255.1,11.1759,17.3216,19.5857,53.876,56.323,8201.7,8204.1,45.979,64.262,,,55.699,11.159
+"JSON (baseline, before change)",baseline/json,sqlite,large,1000,3,3,OK,yes,none,5947.4,155.9737,246.4294,246.4294,71.17,78.658,8201.6,8201.8,51.028,95.547,,,83.359,11.688
+"JSON (baseline, before change)",baseline/json,sqlite,large,10000,3,3,OK,yes,none,7280.9,1361.1797,1567.1144,1567.1144,64.706,67.848,8201.5,8201.5,51.783,67.647,,,57.655,15.022
+"JSON (baseline, before change)",baseline/json,sqlite,small,1,3,3,OK,yes,none,5239.7,0.1316,1.1539,4.5487,28.944,117.763,244.6,481.1,2.121,146.791,,,137.451,0.639
+"JSON (baseline, before change)",baseline/json,sqlite,small,10,3,3,OK,yes,none,34878.3,0.2337,0.8171,28.7775,4.987,19.53,228.4,252.3,1.999,21.592,,,20.17,0.436
+"JSON (baseline, before change)",baseline/json,sqlite,small,100,3,3,OK,yes,none,67623.2,1.3209,4.5646,11.0536,2.911,9.288,227.6,230.0,2.023,10.846,,,10.376,0.459
+"JSON (baseline, before change)",baseline/json,sqlite,small,1000,3,3,OK,yes,none,100288.1,9.2466,18.2546,21.5374,2.312,6.672,227.4,227.7,1.973,7.272,,,6.981,0.416
+"JSON (baseline, before change)",baseline/json,sqlite,small,10000,3,3,OK,yes,none,108978.1,90.1929,115.0426,115.0426,2.442,6.423,227.4,227.4,2.015,6.684,,,6.444,0.453
+"JSON (baseline, before change)",baseline/json,sqlitelb,large,1,3,3,OK,yes,none,2431.2,0.3596,1.7812,4.189,81.895,274.547,8220.4,8457.4,39.161,293.619,,,271.449,11.447
+"JSON (baseline, before change)",baseline/json,sqlitelb,large,10,3,3,OK,yes,none,5241.7,1.7102,7.1365,12.688,59.031,97.884,8203.5,8227.3,42.006,114.23,,,102.032,9.511
+"JSON (baseline, before change)",baseline/json,sqlitelb,large,100,3,3,OK,yes,none,7659.1,11.6776,21.9663,25.8605,54.69,59.668,8201.7,8204.1,46.117,71.965,,,62.822,11.695
+"JSON (baseline, before change)",baseline/json,sqlitelb,large,1000,3,3,OK,yes,none,7739.4,126.5086,170.3809,170.3809,55.695,64.815,8201.6,8201.8,47.34,71.97,,,62.787,11.174
+"JSON (baseline, before change)",baseline/json,sqlitelb,large,10000,3,3,OK,yes,none,7270.2,1373.9159,1433.912,1433.912,62.315,69.018,8201.5,8201.5,51.953,69.306,,,60.581,16.193
+"JSON (baseline, before change)",baseline/json,sqlitelb,small,1,3,3,OK,yes,none,3445.3,0.2439,0.889,17.2201,35.738,219.58,244.6,480.8,2.167,230.54,,,218.342,0.636
+"JSON (baseline, before change)",baseline/json,sqlitelb,small,10,3,3,OK,yes,none,18978.1,0.4684,1.6546,8.947,6.522,36.056,228.4,252.2,2.124,41.96,,,40.263,0.465
+"JSON (baseline, before change)",baseline/json,sqlitelb,small,100,3,3,OK,yes,none,66894.8,1.3493,5.0867,14.6957,2.825,9.124,227.6,230.0,1.978,11.032,,,10.581,0.519
+"JSON (baseline, before change)",baseline/json,sqlitelb,small,1000,3,3,OK,yes,none,109418.5,8.0422,19.9907,23.5773,2.264,5.244,227.4,227.7,1.985,6.52,,,6.226,0.459
+"JSON (baseline, before change)",baseline/json,sqlitelb,small,10000,3,3,OK,yes,none,116393.9,84.4529,104.5015,104.5015,2.528,5.267,227.4,227.4,2.072,5.953,,,5.692,0.489
+"JSON (after change, control)",post/json,sqlite,large,1,3,3,OK,yes,none,3322.5,0.2428,0.8004,4.8278,75.829,188.479,8220.4,8457.6,38.064,200.766,,,178.711,10.945
+"JSON (after change, control)",post/json,sqlite,large,10,3,3,OK,yes,none,5449.9,1.6386,7.0073,9.2073,57.472,91.173,8203.5,8227.3,39.363,108.209,,,96.26,11.197
+"JSON (after change, control)",post/json,sqlite,large,100,3,3,OK,yes,none,7563.7,11.8833,22.0834,24.3599,53.959,63.184,8201.7,8204.1,46.333,73.613,,,64.339,11.658
+"JSON (after change, control)",post/json,sqlite,large,1000,3,3,OK,yes,none,7943.6,124.1406,148.7224,148.7224,55.178,63.376,8201.6,8201.8,47.158,70.647,,,61.08,11.743
+"JSON (after change, control)",post/json,sqlite,large,10000,3,3,OK,yes,none,7508.5,1317.2949,1426.4273,1426.4273,63.159,66.512,8201.5,8201.5,52.065,64.508,,,53.873,15.615
+"JSON (after change, control)",post/json,sqlite,small,1,3,3,OK,yes,none,6423.0,0.1303,0.4825,9.6277,28.942,116.806,244.6,481.2,2.165,114.012,,,104.574,0.662
+"JSON (after change, control)",post/json,sqlite,small,10,3,3,OK,yes,none,33142.9,0.2521,0.9534,3.6372,5.379,20.817,228.4,252.2,1.973,22.443,,,20.932,0.444
+"JSON (after change, control)",post/json,sqlite,small,100,3,3,OK,yes,none,70733.1,1.2987,4.1439,6.5758,2.725,8.714,227.6,230.0,1.965,10.448,,,9.991,0.458
+"JSON (after change, control)",post/json,sqlite,small,1000,3,3,OK,yes,none,100412.0,9.4179,15.4979,18.2209,2.422,6.747,227.4,227.7,2.065,7.16,,,6.866,0.418
+"JSON (after change, control)",post/json,sqlite,small,10000,3,3,OK,yes,none,109959.9,90.5902,108.7124,108.7124,2.439,6.423,227.4,227.4,2.005,6.6,,,6.33,0.43
+"JSON (after change, control)",post/json,sqlitelb,large,1,3,3,OK,yes,none,2234.2,0.3576,2.1407,5.0438,79.761,270.612,8220.4,8457.4,37.864,330.027,,,307.102,10.862
+"JSON (after change, control)",post/json,sqlitelb,large,10,3,3,OK,yes,none,5168.1,1.7644,7.1495,10.3863,56.148,100.98,8203.5,8227.3,39.197,119.013,,,106.634,9.382
+"JSON (after change, control)",post/json,sqlitelb,large,100,3,3,OK,yes,none,7590.9,11.8589,21.284,24.3666,53.279,61.005,8201.7,8204.1,45.502,75.547,,,66.44,10.603
+"JSON (after change, control)",post/json,sqlitelb,large,1000,3,3,OK,yes,none,8112.0,122.9558,131.0802,131.0802,51.128,62.959,8201.6,8201.8,45.001,70.515,,,61.804,11.316
+"JSON (after change, control)",post/json,sqlitelb,large,10000,3,3,OK,yes,none,6886.6,1433.0446,1521.9742,1521.9742,65.331,73.673,8201.5,8201.5,51.833,73.314,,,62.773,16.536
+"JSON (after change, control)",post/json,sqlitelb,small,1,3,3,OK,yes,none,3463.8,0.2488,0.966,3.3178,35.904,216.825,244.6,480.7,2.199,231.99,,,219.706,0.703
+"JSON (after change, control)",post/json,sqlitelb,small,10,3,3,OK,yes,none,19825.1,0.44,1.6635,4.9556,5.823,32.091,228.4,252.2,1.998,40.762,,,39.072,0.449
+"JSON (after change, control)",post/json,sqlitelb,small,100,3,3,OK,yes,none,65457.5,1.3633,4.5512,8.4147,2.82,9.305,227.6,230.0,1.982,11.252,,,10.763,0.511
+"JSON (after change, control)",post/json,sqlitelb,small,1000,3,3,OK,yes,none,108381.1,8.3272,17.3399,19.4841,2.33,5.442,227.4,227.7,2.063,6.53,,,6.243,0.501
+"JSON (after change, control)",post/json,sqlitelb,small,10000,3,3,OK,yes,none,118829.4,82.4527,108.99,108.99,2.576,5.304,227.4,227.4,2.025,5.742,,,5.48,0.495
+binary (after change),post/binary,sqlite,large,1,3,3,OK,yes,application/x-fledge-readings,3108.9,0.2617,0.8066,4.6659,38.436,232.625,8127.0,8409.1,2.31,252.593,11.938,19.879,196.297,11.431
+binary (after change),post/binary,sqlite,large,10,3,3,OK,yes,application/x-fledge-readings,5672.6,1.5555,6.6291,11.539,20.305,121.317,8116.2,8144.6,2.191,139.045,9.846,19.384,95.463,10.654
+binary (after change),post/binary,sqlite,large,100,3,3,OK,yes,application/x-fledge-readings,8214.1,10.8453,20.5559,23.2408,15.54,87.737,8115.1,8118.0,3.158,101.769,9.79,17.876,64.544,11.38
+binary (after change),post/binary,sqlite,large,1000,3,3,OK,yes,application/x-fledge-readings,8247.9,119.8674,154.743,154.743,17.145,94.146,8115.0,8115.3,3.385,102.49,10.775,19.09,60.335,11.836
+binary (after change),post/binary,sqlite,large,10000,3,3,OK,yes,application/x-fledge-readings,7873.1,1248.8848,1348.5744,1348.5744,18.05,103.651,8115.0,8115.0,6.373,104.028,11.901,20.223,55.399,12.154
+binary (after change),post/binary,sqlite,small,1,3,3,OK,yes,application/x-fledge-readings,6151.5,0.1344,0.5206,6.3538,26.642,123.508,173.9,455.4,0.131,121.981,1.17,2.113,108.581,0.669
+binary (after change),post/binary,sqlite,small,10,3,3,OK,yes,application/x-fledge-readings,30596.4,0.2514,1.3165,6.2045,3.173,22.288,163.1,191.4,0.077,26.859,0.545,0.821,23.99,0.445
+binary (after change),post/binary,sqlite,small,100,3,3,OK,yes,application/x-fledge-readings,80862.1,1.1422,3.8823,7.7421,0.704,9.53,162.0,164.9,0.076,10.652,0.346,0.636,9.308,0.421
+binary (after change),post/binary,sqlite,small,1000,3,3,OK,yes,application/x-fledge-readings,114536.9,8.1315,15.7209,16.9721,0.462,7.479,161.9,162.2,0.071,7.978,0.315,0.624,6.78,0.424
+binary (after change),post/binary,sqlite,small,10000,3,3,OK,yes,application/x-fledge-readings,122048.7,81.3646,97.2588,97.2588,0.415,7.434,161.9,161.9,0.075,7.71,0.319,0.658,6.473,0.427
+binary (after change),post/binary,sqlitelb,large,1,3,3,OK,yes,application/x-fledge-readings,2103.2,0.397,1.723,6.4072,43.293,339.035,8127.0,8409.0,2.254,389.772,12.72,19.858,330.662,11.033
+binary (after change),post/binary,sqlitelb,large,10,3,3,OK,yes,application/x-fledge-readings,5313.7,1.694,7.0837,10.4483,20.647,127.85,8116.2,8144.6,2.158,148.716,9.545,17.644,108.909,9.555
+binary (after change),post/binary,sqlitelb,large,100,3,3,OK,yes,application/x-fledge-readings,8395.2,10.6509,19.7982,22.1043,15.18,87.208,8115.1,8118.0,2.84,100.237,10.063,17.814,63.018,11.182
+binary (after change),post/binary,sqlitelb,large,1000,3,3,OK,yes,application/x-fledge-readings,8605.9,116.6225,129.9911,129.9911,15.392,91.914,8115.0,8115.3,3.098,99.164,10.471,18.178,59.219,12.602
+binary (after change),post/binary,sqlitelb,large,10000,3,3,OK,yes,application/x-fledge-readings,7352.8,1354.7112,1417.9938,1417.9938,18.891,112.175,8115.0,8115.0,6.569,111.676,12.022,20.907,61.396,16.026
+binary (after change),post/binary,sqlitelb,small,1,3,3,OK,yes,application/x-fledge-readings,3506.6,0.2433,1.2931,7.0631,31.632,222.877,173.9,455.1,0.122,237.044,1.677,2.999,221.55,0.673
+binary (after change),post/binary,sqlitelb,small,10,3,3,OK,yes,application/x-fledge-readings,19473.7,0.4296,1.7837,8.3649,3.611,35.095,163.1,191.4,0.073,43.78,0.606,0.908,40.583,0.442
+binary (after change),post/binary,sqlitelb,small,100,3,3,OK,yes,application/x-fledge-readings,70128.1,1.31,4.3226,6.2816,0.785,10.302,162.0,164.9,0.071,12.158,0.396,0.66,10.694,0.46
+binary (after change),post/binary,sqlitelb,small,1000,3,3,OK,yes,application/x-fledge-readings,126604.3,7.0996,15.3042,16.3273,0.469,6.207,161.9,162.2,0.071,7.092,0.318,0.613,5.894,0.448
+binary (after change),post/binary,sqlitelb,small,10000,3,3,OK,yes,application/x-fledge-readings,139026.7,72.4014,91.8423,91.8423,0.414,6.075,161.9,161.9,0.077,6.718,0.325,0.666,5.449,0.485
+old stream (reference),baseline/stream_ref,sqlite,small,1,3,0,HANG,no,,,,,,,,,,,,,,,
+old stream (reference),baseline/stream_ref,sqlite,small,10,3,0,HANG,no,,,,,,,,,,,,,,,
+old stream (reference),baseline/stream_ref,sqlite,small,100,3,0,HANG,no,,,,,,,,,,,,,,,
+old stream (reference),baseline/stream_ref,sqlite,small,1000,3,0,HANG,no,,,,,,,,,,,,,,,
+old stream (reference),baseline/stream_ref,sqlitelb,small,1,3,0,HANG,no,,,,,,,,,,,,,,,
+old stream (reference),baseline/stream_ref,sqlitelb,small,10,3,1,"HANG,OK",yes,tcp-stream,20184.8,0.4056,1.8442,14.8972,4.919,33.301,,135.9,,,,,39.718,
+old stream (reference),baseline/stream_ref,sqlitelb,small,100,3,2,"HANG,OK",yes,tcp-stream,69740.8,1.2817,5.2602,12.3648,2.4965,9.7935,,134.6,,,,,10.7255,
+old stream (reference),baseline/stream_ref,sqlitelb,small,1000,3,3,OK,yes,tcp-stream,97625.0,7.4026,54.6895,59.6338,2.141,6.347,,134.4,,,,,6.17,

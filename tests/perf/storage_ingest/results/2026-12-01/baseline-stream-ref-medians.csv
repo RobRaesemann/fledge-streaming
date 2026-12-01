@@ -1,0 +1,9 @@
+phase,path,plugin,payload,batch,runs_ok,runs_hang,median_readings_per_s,median_p50_ms,median_p99_ms,median_wire_bytes_per_reading,median_plugin_us_per_reading
+baseline,stream_ref,sqlitelb,small,1,0,3,,,,,
+baseline,stream_ref,sqlitelb,small,10,1,2,20184.8,0.4056,1.8442,135.9,39.718
+baseline,stream_ref,sqlitelb,small,100,2,1,69740.8,1.28175,5.260199999999999,134.6,10.7255
+baseline,stream_ref,sqlitelb,small,1000,3,0,97625.0,7.4026,54.6895,134.4,6.17
+baseline,stream_ref,sqlite,small,1,0,3,,,,,
+baseline,stream_ref,sqlite,small,10,0,3,,,,,
+baseline,stream_ref,sqlite,small,100,0,3,,,,,
+baseline,stream_ref,sqlite,small,1000,0,3,,,,,

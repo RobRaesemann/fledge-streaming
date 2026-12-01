@@ -18,6 +18,8 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../..)
 get_filename_component(REPO_ROOT ${REPO_ROOT} ABSOLUTE)
 
 find_package(GTest REQUIRED)
+# The unit test build of common-lib does not link libpython itself
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 set(BOOST_COMPONENTS system thread)
 find_package(Boost 1.53.0 COMPONENTS ${BOOST_COMPONENTS} REQUIRED)
 include_directories(SYSTEM ${Boost_INCLUDE_DIR})
@@ -30,11 +32,11 @@ include_directories(${REPO_ROOT}/C/plugins/common/include)
 include_directories(${REPO_ROOT}/C/thirdparty/rapidjson/include)
 include_directories(${REPO_ROOT}/C/thirdparty/Simple-Web-Server)
 
-# common-lib must contain ReadingBinaryCodec: prefer a product build of this tree
-# (cmake_build, which links Python itself), then the unit test build of this tree.
+# common-lib must contain ReadingBinaryCodec: prefer the unit test build of this
+# tree (RunAllTests.sh builds it first), then a product build of this tree.
 set(FLEDGE_LIB_HINTS
-	${REPO_ROOT}/cmake_build/C/lib
-	${REPO_ROOT}/tests/unit/C/lib)
+	${REPO_ROOT}/tests/unit/C/lib
+	${REPO_ROOT}/cmake_build/C/lib)
 find_library(FLEDGE_COMMON_LIB NAMES common-lib HINTS ${FLEDGE_LIB_HINTS} NO_DEFAULT_PATH)
 find_library(FLEDGE_SERVICES_COMMON_LIB NAMES services-common-lib HINTS ${FLEDGE_LIB_HINTS} NO_DEFAULT_PATH)
 if(NOT FLEDGE_COMMON_LIB OR NOT FLEDGE_SERVICES_COMMON_LIB)
@@ -58,4 +60,5 @@ target_link_libraries(${PROJECT_NAME}
 	${FLEDGE_SERVICES_COMMON_LIB}
 	${GTEST_LIBRARIES}
 	${Boost_LIBRARIES}
+	${Python3_LIBRARIES}
 	pthread dl uuid crypto)

@@ -20,6 +20,8 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../..)
 get_filename_component(REPO_ROOT ${REPO_ROOT} ABSOLUTE)
 
 find_package(GTest REQUIRED)
+# The unit test build of common-lib does not link libpython itself
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 
 set(BOOST_COMPONENTS system thread)
 find_package(Boost 1.53.0 COMPONENTS ${BOOST_COMPONENTS} REQUIRED)
@@ -71,4 +73,5 @@ target_link_libraries(${PROJECT_NAME}
 	${FLEDGE_SERVICES_COMMON_LIB}
 	${GTEST_LIBRARIES}
 	${Boost_LIBRARIES}
+	${Python3_LIBRARIES}
 	pthread dl uuid crypto)

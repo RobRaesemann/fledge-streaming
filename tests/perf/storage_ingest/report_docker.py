@@ -429,7 +429,14 @@ def main():
             "Cells with non-OK or unverified runs: %s. Cells with 3-run spread above 15%% of the median: %d (see docker-tables.md)." %
             ("none" if not odd else str(len(odd)), len(var)), "",
             "Full tables: docker-tables.md; medians: docker-3way-medians.csv" + ("; results-3way-medians.csv" if has_host else "") + ".", "",
-            "Charts:", ""] + ["- " + c for c in chart_note] + ["", "CONCLUSION: (Lead fills in)"]
+            "Charts:", ""] + ["- " + c for c in chart_note] + [""]
+    # Hand written analysis, kept across re-runs: 3way-conclusion.md in the data dir
+    concl = os.path.join(d, "3way-conclusion.md")
+    if os.path.exists(concl):
+        with open(concl) as f:
+            rep += [f.read().rstrip("\n")]
+    else:
+        rep += ["CONCLUSION: (Lead fills in, in 3way-conclusion.md)"]
     replace_section(os.path.join(d, "REPORT.md"), "\n".join(rep))
     print("ok: %d configs, host=%s, done=%s" % (len(dconfigs), has_host, done))
 

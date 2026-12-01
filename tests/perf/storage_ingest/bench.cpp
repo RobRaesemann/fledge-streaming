@@ -107,6 +107,25 @@
 
 #include "wire.h"
 
+/*
+ * COUNTER HOOKS (both off by default, switch on from cmake with
+ * -DBENCH_HAVE_APPEND_COUNTERS=ON / -DBENCH_HAVE_APPEND_STATS=ON once the
+ * product has them):
+ *
+ *  BENCH_HAVE_APPEND_COUNTERS  StorageApi::getReadingAppendCounters() exists.
+ *      The server child copies its atomics into the shared mapping, see
+ *      copyProductCounters(). They then fill server_decode_us_per_reading and
+ *      server_reencode_us_per_reading.
+ *  BENCH_HAVE_APPEND_STATS     StorageClient::getLastAppendStats() exists.
+ *      The client sums encodeSec / requestSec per append, see appendOne.
+ */
+#ifndef BENCH_HAVE_APPEND_COUNTERS
+#define BENCH_HAVE_APPEND_COUNTERS 0
+#endif
+#ifndef BENCH_HAVE_APPEND_STATS
+#define BENCH_HAVE_APPEND_STATS 0
+#endif
+
 using namespace std;
 
 #ifndef BENCH_REPO_ROOT
@@ -244,6 +263,13 @@ struct Options {
 	string		notes;
 	string		scriptsRoot = BENCH_REPO_ROOT;
 	bool		keepDb = false;
+	// Sustained mode
+	double		sustainSeconds = 0;	// > 0: fixed duration timed window
+	double		rate = 0;		// > 0: target readings per second
+	double		intervalSeconds = 5.0;	// per interval report
+	string		intervalCsv;
+	// Stream reference only: wait for the server to drain after every append
+	bool		streamSync = false;
 };
 
 static void usage()
@@ -271,6 +297,16 @@ static void usage()
 "  --large-bytes N              target JSON size of one large reading (default 8192)\n"
 "  --scripts-root DIR           tree holding scripts/plugins/storage/<plugin>/init*.sql\n"
 "  --notes TEXT                 free text added to the notes column\n"
+"\n"
+"Sustained mode (drift and stalls):\n"
+"  --sustain-seconds S          timed window of exactly S seconds (replaces --min-*)\n"
+"  --rate R                     target readings per second (default 0: flat out)\n"
+"  --interval-seconds S         report throughput every S seconds (default 5)\n"
+"  --interval-csv FILE          append one row per interval to FILE\n"
+"\n"
+"Old stream reference (storage_ingest_bench_stream only):\n"
+"  --stream-sync 1              after each append wait until the plugin has been\n"
+"                               handed every reading sent (harness flow control)\n"
 "\n"
 "Environment: FLEDGE_ROOT (plugins are loaded from $FLEDGE_ROOT/plugins/storage),\n"
 "BENCH_KEEP_DB=1 keeps the per run database directory.\n";
@@ -312,6 +348,11 @@ static bool parseOptions(int argc, char **argv, Options& o)
 		else if (a == "--large-bytes") o.largeBytes = atoi(v.c_str());
 		else if (a == "--scripts-root") o.scriptsRoot = v;
 		else if (a == "--notes") o.notes = v;
+		else if (a == "--sustain-seconds") o.sustainSeconds = atof(v.c_str());
+		else if (a == "--rate") o.rate = atof(v.c_str());
+		else if (a == "--interval-seconds") o.intervalSeconds = max(0.1, atof(v.c_str()));
+		else if (a == "--interval-csv") o.intervalCsv = v;
+		else if (a == "--stream-sync") o.streamSync = atoi(v.c_str()) != 0;
 		else
 		{
 			cerr << "unknown option " << a << endl;
@@ -334,7 +375,7 @@ static bool parseOptions(int argc, char **argv, Options& o)
 		return false;
 	}
 	if (o.path.empty())
-		o.path = BENCH_STREAM_CLIENT ? "stream_ref" : o.format;
+		o.path = BENCH_STREAM_CLIENT ? (o.streamSync ? "stream_ref_sync" : "stream_ref") : o.format;
 	const char *keep = getenv("BENCH_KEEP_DB");
 	o.keepDb = keep && *keep && strcmp(keep, "0") != 0;
 	return true;
@@ -362,6 +403,12 @@ struct Shared {
 	// storage_ingest_bench_record() hook, for timers inside the product code
 	atomic<uint64_t>	decodeCalls, decodeNs, reencodeCalls, reencodeNs;
 
+	// Copy of StorageApi::getReadingAppendCounters(), see copyProductCounters()
+	atomic<uint64_t>	prodValid;
+	atomic<uint64_t>	prodJsonRequests, prodBinaryRequests, prodBinaryRejected;
+	atomic<uint64_t>	prodReadingsDecoded, prodBodyBytes;
+	atomic<uint64_t>	prodDecodeNs, prodReencodeNs, prodPluginNs, prodHandlerNs;
+
 	atomic<uint64_t>	logErrors;	// ERROR / FATAL log messages in the server
 	char			contentType[128];
 	char			firstError[400];
@@ -376,6 +423,9 @@ struct Counters {
 	uint64_t appendCalls, appendNs, appendRows, appendErrors;
 	uint64_t streamCalls, streamNs, streamReadings, streamErrors;
 	uint64_t decodeCalls, decodeNs, reencodeCalls, reencodeNs;
+	uint64_t prodValid, prodJsonRequests, prodBinaryRequests, prodBinaryRejected;
+	uint64_t prodReadingsDecoded, prodBodyBytes;
+	uint64_t prodDecodeNs, prodReencodeNs, prodPluginNs, prodHandlerNs;
 };
 
 static Counters snapshotCounters()
@@ -391,6 +441,12 @@ static Counters snapshotCounters()
 	c.streamReadings = s->streamReadings; c.streamErrors = s->streamErrors;
 	c.decodeCalls = s->decodeCalls; c.decodeNs = s->decodeNs;
 	c.reencodeCalls = s->reencodeCalls; c.reencodeNs = s->reencodeNs;
+	c.prodValid = s->prodValid;
+	c.prodJsonRequests = s->prodJsonRequests; c.prodBinaryRequests = s->prodBinaryRequests;
+	c.prodBinaryRejected = s->prodBinaryRejected;
+	c.prodReadingsDecoded = s->prodReadingsDecoded; c.prodBodyBytes = s->prodBodyBytes;
+	c.prodDecodeNs = s->prodDecodeNs; c.prodReencodeNs = s->prodReencodeNs;
+	c.prodPluginNs = s->prodPluginNs; c.prodHandlerNs = s->prodHandlerNs;
 	return c;
 }
 
@@ -479,6 +535,35 @@ static void serverFail(const string& why)
 	_exit(2);
 }
 
+static StorageApi *g_serverApi = NULL;
+
+/*
+ * ==== COUNTER HOOK ====
+ * Copies the product's own reading append counters into the shared mapping
+ * so that the client process can read them. Called in the server when a
+ * request enters and leaves the wrapped resource and every 10 ms from the
+ * server's main thread. Compiled out unless BENCH_HAVE_APPEND_COUNTERS=1.
+ */
+static void copyProductCounters()
+{
+#if BENCH_HAVE_APPEND_COUNTERS
+	if (!g_serverApi)
+		return;
+	const ReadingAppendCounters& c = g_serverApi->getReadingAppendCounters();
+	Shared *s = g_shared;
+	s->prodJsonRequests = c.jsonRequests.load();
+	s->prodBinaryRequests = c.binaryRequests.load();
+	s->prodBinaryRejected = c.binaryRejected.load();
+	s->prodReadingsDecoded = c.readingsDecoded.load();
+	s->prodBodyBytes = c.bodyBytes.load();
+	s->prodDecodeNs = c.decodeNs.load();
+	s->prodReencodeNs = c.reencodeNs.load();
+	s->prodPluginNs = c.pluginNs.load();
+	s->prodHandlerNs = c.handlerNs.load();
+	s->prodValid = 1;
+#endif
+}
+
 /*
  * Releases the real response when the storage worker thread has finished
  * with the request. Simple-Web-Server sends the response when the last
@@ -491,6 +576,7 @@ struct HandlerGuard {
 	~HandlerGuard()
 	{
 		g_shared->handlerNs += nowNs() - start;
+		copyProductCounters();
 		g_shared->handlerDone++;
 	}
 };
@@ -529,6 +615,7 @@ static void serverMain(const Options& o, const string& dir)
 	StorageApi *api = new StorageApi(0, (unsigned int)o.apiThreads, (unsigned int)o.workerPool);
 	api->setPlugin(plugin);
 	api->initResources();
+	g_serverApi = api;
 
 	// Wrap the POST /storage/reading resource: record the Content-Type the
 	// server actually received and time the request from the moment the
@@ -582,7 +669,14 @@ static void serverMain(const Options& o, const string& dir)
 	g_shared->port = port;
 	g_shared->serverState = 1;
 	for (;;)
+	{
+#if BENCH_HAVE_APPEND_COUNTERS
+		usleep(10000);
+		copyProductCounters();
+#else
 		pause();
+#endif
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -954,27 +1048,15 @@ static string csvRow(const Options& o, const Result& r)
 	return row.str();
 }
 
+static void appendLine(const string& file, const char *header, const string& row);
+
 static void writeCsv(const Options& o, const Result& r)
 {
 	string row = csvRow(o, r);
 	cout << CSV_HEADER << "\n" << row << endl;
 	if (o.csv.empty())
 		return;
-	int fd = open(o.csv.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-	if (fd < 0)
-	{
-		cerr << "cannot open " << o.csv << ": " << strerror(errno) << endl;
-		return;
-	}
-	struct stat st;
-	string out;
-	if (fstat(fd, &st) == 0 && st.st_size == 0)
-		out = string(CSV_HEADER) + "\n";
-	out += row + "\n";
-	// One write so that rows from a crashed run are never half written
-	if (::write(fd, out.data(), out.size()) != (ssize_t)out.size())
-		cerr << "short write to " << o.csv << endl;
-	close(fd);
+	appendLine(o.csv, CSV_HEADER, row);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1124,6 +1206,48 @@ static void percentiles(vector<double>& lat, Result& r)
 static pid_t		g_serverPid = -1;
 static atomic<bool>	g_serverReaped(false);
 
+static void sleepUntilNs(uint64_t when)
+{
+	struct timespec ts;
+	ts.tv_sec = (time_t)(when / 1000000000ULL);
+	ts.tv_nsec = (long)(when % 1000000000ULL);
+	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+		;
+}
+
+/* Resident set size of a process in MiB, from /proc/<pid>/statm */
+static double processRssMb(pid_t pid)
+{
+	ifstream f(fmt("/proc/%d/statm", (int)pid));
+	unsigned long long size = 0, resident = 0;
+	if (!(f >> size >> resident))
+		return NA;
+	return (double)resident * (double)sysconf(_SC_PAGESIZE) / (1024.0 * 1024.0);
+}
+
+static const char *INTERVAL_CSV_HEADER =
+	"phase,path,plugin,payload,batch,run,interval,elapsed_s,interval_s,readings,readings_per_s,"
+	"appends,p50_ms,p99_ms,max_ms,client_cpu_pct,server_cpu_pct,server_rss_mb";
+
+static void appendLine(const string& file, const char *header, const string& row)
+{
+	int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0)
+	{
+		cerr << "cannot open " << file << ": " << strerror(errno) << endl;
+		return;
+	}
+	struct stat st;
+	string out;
+	if (fstat(fd, &st) == 0 && st.st_size == 0)
+		out = string(header) + "\n";
+	out += row + "\n";
+	// One write so that rows from a crashed run are never half written
+	if (::write(fd, out.data(), out.size()) != (ssize_t)out.size())
+		cerr << "short write to " << file << endl;
+	close(fd);
+}
+
 static void killServer()
 {
 	if (g_serverPid > 0 && !g_serverReaped.exchange(true))
@@ -1185,6 +1309,11 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 	uint64_t totalAcked = 0;	// readings in appends that returned true, warm up included
 	uint64_t totalSent = 0;		// readings handed to readingAppend
 
+	// Sums of StorageClient::getLastAppendStats(), see BENCH_HAVE_APPEND_STATS
+	double statEncodeSec = 0, statRequestSec = 0;
+	uint64_t statBinaryAppends = 0, statBodyBytes = 0;
+	(void)statEncodeSec; (void)statRequestSec; (void)statBinaryAppends; (void)statBodyBytes;
+
 	auto appendOne = [&](double *latencyMs) -> bool {
 		vector<Reading *>& batch = pool.batches[next++ % pool.batches.size()];
 		restamp(batch, baseUs, seq);
@@ -1193,11 +1322,32 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 		uint64_t t0 = nowNs();
 		bool ok = client.readingAppend(batch);
 		uint64_t t1 = nowNs();
+		totalSent += batch.size();
+		g_readingsSent = totalSent;
+#if BENCH_HAVE_APPEND_STATS
+		// ==== CLIENT STATS HOOK ====
+		if (ok)
+		{
+			const StorageAppendStats& st = client.getLastAppendStats();
+			statEncodeSec += st.encodeSec;
+			statRequestSec += st.requestSec;
+			statBodyBytes += st.bodyBytes;
+			if (st.binary)
+				statBinaryAppends++;
+		}
+#endif
+		if (ok && o.streamSync && client.m_streaming)
+		{
+			// Harness flow control for the old stream: nothing more is
+			// sent until the plugin has been handed everything so far.
+			// The latency of the append then includes that wait.
+			while (g_shared->streamReadings.load() < totalSent)
+				usleep(20);
+			t1 = nowNs();
+		}
 		g_inAppend = 0;
 		if (latencyMs)
 			*latencyMs = (double)(t1 - t0) / 1e6;
-		totalSent += batch.size();
-		g_readingsSent = totalSent;
 		if (ok)
 		{
 			totalAcked += batch.size();
@@ -1251,17 +1401,97 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 	uint64_t t0 = nowNs();
 	uint64_t t1 = t0;
 	uint64_t appends = 0;
+	bool sustained = o.sustainSeconds > 0;
+	double windowSeconds = sustained ? o.sustainSeconds : o.minSeconds;
+	uint64_t minAppends = sustained ? 1 : (uint64_t)o.minAppends;
+	double statEncode0 = statEncodeSec, statRequest0 = statRequestSec;
+	uint64_t statBinary0 = statBinaryAppends;
+	// Pacing
+	uint64_t windowSent = 0;
+	double maxLagMs = 0;
+	// Per interval report (sustained mode)
+	uint64_t ivStart = t0, ivReadings = 0, ivAppends = 0;
+	int ivIndex = 0;
+	double ivClientCpu = clientCpu0, ivServerCpu = serverCpu0;
+	double ivMinRate = -1, ivMaxRate = 0;
+	vector<double> ivLat;
+	auto emitInterval = [&](uint64_t now) {
+		double secs = (double)(now - ivStart) / 1e9;
+		if (secs <= 0 || ivAppends == 0)
+			return;
+		Result ir;
+		percentiles(ivLat, ir);
+		double cc = selfCpuSec(), sc = processCpuSec(g_serverPid);
+		double rate = (double)ivReadings / secs;
+		string row = fmt("%s,%s,%s,%s,%d,%d,%d,%.3f,%.3f,%llu,%.1f,%llu,%.4f,%.4f,%.4f,%.1f,%.1f,%s",
+				sanitize(o.phase).c_str(), sanitize(o.path).c_str(), o.plugin.c_str(),
+				o.payload.c_str(), o.batch, o.run, ++ivIndex,
+				(double)(now - t0) / 1e9, secs, (unsigned long long)ivReadings, rate,
+				(unsigned long long)ivAppends, ir.p50, ir.p99, ir.maxMs,
+				(cc - ivClientCpu) * 100.0 / secs, (sc - ivServerCpu) * 100.0 / secs,
+				num(processRssMb(g_serverPid), "%.1f").c_str());
+		if (ivIndex == 1)
+			cout << INTERVAL_CSV_HEADER << "\n";
+		cout << row << endl;
+		if (!o.intervalCsv.empty())
+			appendLine(o.intervalCsv, INTERVAL_CSV_HEADER, row);
+		if (ivMinRate < 0 || rate < ivMinRate)
+			ivMinRate = rate;
+		ivMaxRate = max(ivMaxRate, rate);
+		ivStart = now; ivReadings = 0; ivAppends = 0;
+		ivClientCpu = cc; ivServerCpu = sc;
+		ivLat.clear();
+	};
 	while (!failed)
 	{
+		if (o.rate > 0)
+		{
+			uint64_t due = t0 + (uint64_t)((double)windowSent * 1e9 / o.rate);
+			uint64_t now = nowNs();
+			if (now < due)
+				sleepUntilNs(due);
+			else
+				maxLagMs = max(maxLagMs, (double)(now - due) / 1e6);
+		}
 		double ms;
 		if (!appendOne(&ms))
 			failed = true;
 		lat.push_back(ms);
 		appends++;
+		windowSent += (uint64_t)o.batch;
 		t1 = nowNs();
-		if ((double)(t1 - t0) / 1e9 >= o.minSeconds && appends >= (uint64_t)o.minAppends)
+		if (sustained)
+		{
+			ivLat.push_back(ms);
+			ivAppends++;
+			if (!failed)
+				ivReadings += (uint64_t)o.batch;
+			if ((double)(t1 - ivStart) / 1e9 >= o.intervalSeconds)
+				emitInterval(t1);
+		}
+		if ((double)(t1 - t0) / 1e9 >= windowSeconds && appends >= minAppends)
 			break;
 	}
+	if (sustained)
+	{
+		emitInterval(t1);
+		r.notes.push_back(fmt("sustained=%.0fs intervals=%d interval_rate_min=%.1f interval_rate_max=%.1f",
+				o.sustainSeconds, ivIndex, ivMinRate, ivMaxRate));
+	}
+	if (o.rate > 0)
+		r.notes.push_back(fmt("target_rate=%.1f max_lag_ms=%.2f", o.rate, maxLagMs));
+	if (o.streamSync)
+		r.notes.push_back("stream_sync=1 latency_includes_server_drain");
+#if BENCH_HAVE_APPEND_STATS
+	if (appends > 0)
+		r.notes.push_back(fmt("client_stats_encode_ms_per_append=%.4f client_stats_request_ms_per_append=%.4f "
+				"client_stats_binary_appends=%llu",
+				(statEncodeSec - statEncode0) * 1e3 / (double)appends,
+				(statRequestSec - statRequest0) * 1e3 / (double)appends,
+				(unsigned long long)(statBinaryAppends - statBinary0)));
+#else
+	(void)statEncode0; (void)statRequest0; (void)statBinary0;
+#endif
 	double sendSeconds = (double)(t1 - t0) / 1e9;
 	if (streaming && !failed)
 	{
@@ -1275,6 +1505,9 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 	double clientCpu1 = selfCpuSec();
 	double serverCpu1 = processCpuSec(g_serverPid);
 	WireCounters w1 = wireSnapshot();
+#if BENCH_HAVE_APPEND_COUNTERS
+	usleep(30000);		// let the server's 10 ms copy of its counters land
+#endif
 	Counters c1 = snapshotCounters();
 	int tcpSockets = wireTcpInfo(&tcpAcked1, &tcpRcvd1);
 	wireEnable(false);
@@ -1316,6 +1549,27 @@ static void runBenchmark(const Options& o, const string& dir, Result& r)
 				r.decodeUs = (double)(c1.decodeNs - c0.decodeNs) / 1e3 / n;
 			if (c1.reencodeCalls > c0.reencodeCalls)
 				r.reencodeUs = (double)(c1.reencodeNs - c0.reencodeNs) / 1e3 / n;
+			if (c1.prodValid)
+			{
+				// ==== COUNTER HOOK ==== the product's own counters win
+				uint64_t bin = c1.prodBinaryRequests - c0.prodBinaryRequests;
+				if (bin > 0)
+				{
+					r.decodeUs = (double)(c1.prodDecodeNs - c0.prodDecodeNs) / 1e3 / n;
+					r.reencodeUs = (double)(c1.prodReencodeNs - c0.prodReencodeNs) / 1e3 / n;
+				}
+				r.notes.push_back(fmt("prod_json_requests=%llu prod_binary_requests=%llu "
+						"prod_binary_rejected=%llu prod_readings_decoded=%llu "
+						"prod_body_bytes_per_reading=%.1f prod_plugin_us_per_reading=%.3f "
+						"prod_handler_us_per_reading=%.3f",
+						(unsigned long long)(c1.prodJsonRequests - c0.prodJsonRequests),
+						(unsigned long long)bin,
+						(unsigned long long)(c1.prodBinaryRejected - c0.prodBinaryRejected),
+						(unsigned long long)(c1.prodReadingsDecoded - c0.prodReadingsDecoded),
+						(double)(c1.prodBodyBytes - c0.prodBodyBytes) / n,
+						(double)(c1.prodPluginNs - c0.prodPluginNs) / 1e3 / n,
+						(double)(c1.prodHandlerNs - c0.prodHandlerNs) / 1e3 / n));
+			}
 		}
 	}
 	r.notes.push_back(string("server_cpu_from=") + cpuHow);
@@ -1497,8 +1751,20 @@ int main(int argc, char **argv)
 
 	int rc = 0;
 	{
+		// The run is abandoned when it has taken longer than the timeout
+		// (plus the sustained duration), or when one readingAppend call
+		// has been blocked for longer than the timeout.
 		unique_lock<mutex> lk(m);
-		bool finished = cv.wait_for(lk, chrono::milliseconds((long)o.timeout * 1000), [&]() { return done; });
+		double limit = (double)o.timeout + o.sustainSeconds;
+		bool finished = false;
+		while (!(finished = cv.wait_for(lk, chrono::milliseconds(250), [&]() { return done; })))
+		{
+			double now = nowSec();
+			if (now - started >= limit)
+				break;
+			if (g_inAppend && now - g_appendStarted.load() >= (double)o.timeout)
+				break;
+		}
 		if (!finished)
 		{
 			// The worker is stuck. Report what is known and leave; the

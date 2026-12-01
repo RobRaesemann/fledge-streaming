@@ -9,7 +9,7 @@ project(RunTests)
 include(CodeCoverage)
 append_coverage_compiler_flags()
 
-set(CMAKE_CXX_FLAGS "-std=c++11 -O0")
+set(CMAKE_CXX_FLAGS "-std=c++14 -O0")
 set(CMAKE_CXX_FLAGS_DEBUG "-O0 -ggdb --coverage")
 
 # External libraries

@@ -6,7 +6,7 @@ set(GCOVR_PATH "$ENV{HOME}/.local/bin/gcovr")
 # Project configuration
 project(RunTests)
 
-set(CMAKE_CXX_FLAGS "-std=c++11 -O0")
+set(CMAKE_CXX_FLAGS "-std=c++14 -O0")
 
 set(COMMON_LIB common-lib)
 set(SERVICE_COMMON_LIB services-common-lib)

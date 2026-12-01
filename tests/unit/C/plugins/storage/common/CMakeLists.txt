@@ -11,7 +11,7 @@ set(COMMON_LIB              common-lib)
 set(SERVICE_COMMON_LIB      services-common-lib)
 set(PLUGINS_COMMON_LIB      plugins-common-lib)
 
-set(CMAKE_CXX_FLAGS "-std=c++11 -O0")
+set(CMAKE_CXX_FLAGS "-std=c++14 -O0")
 
 include(CodeCoverage)
 append_coverage_compiler_flags()

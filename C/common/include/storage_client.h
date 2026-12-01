@@ -35,13 +35,31 @@ using HttpClient = SimpleWeb::Client<SimpleWeb::HTTP>;
 
 #define DEFAULT_SCHEMA 	"fledge"
 
+// Environment variable that selects the body format used by readingAppend(vector).
+// "json" (default) or "binary" (application/x-fledge-readings, see reading_binary_codec.h)
+#define READING_FORMAT_ENV	"FLEDGE_READING_FORMAT"
+
 class ManagementClient;
+
+/**
+ * Timing and size of the last multi-reading append made by this client.
+ * Intended for instrumentation and benchmarks; cheap to maintain.
+ */
+typedef struct {
+	bool		binary;		// Body was sent in the binary format
+	size_t		readings;	// Readings in the append
+	size_t		bodyBytes;	// Size of the HTTP request body
+	double		encodeSec;	// Time spent building the request body
+	double		requestSec;	// Time spent in the HTTP request (send, server work, response)
+} StorageAppendStats;
 
 /**
  * Client for accessing the storage service
  */
 class StorageClient {
 	public:
+		enum ReadingFormat { ReadingFormatJSON, ReadingFormatBinary };
+
 		StorageClient(HttpClient *client);
 		StorageClient(const std::string& hostname, const unsigned short port);
 		~StorageClient();
@@ -105,8 +123,16 @@ class StorageClient {
 		void		registerManagement(ManagementClient *mgmnt) { m_management = mgmnt; };
 		bool 		createSchema(const std::string&);
 		bool		deleteHttpClient();
+		void		setReadingFormat(ReadingFormat format) { m_readingFormat = format; };
+		ReadingFormat	getReadingFormat() const { return m_readingFormat; };
+		const StorageAppendStats&
+				getLastAppendStats() const { return m_lastAppend; };
 
 	private:
+		static ReadingFormat
+				readingFormatFromEnv();
+		bool		postReadings(const std::vector<Reading *>& readings, bool binary,
+					     int& httpStatus, std::string& responsePayload);
 		void		handleUnexpectedResponse(const char *operation,
 							const std::string& table,
 							const std::string& responseCode,
@@ -132,6 +158,8 @@ class StorageClient {
 		int					m_exRepeat;
 		int					m_backoff;
 		ManagementClient			*m_management;
+		ReadingFormat				m_readingFormat;
+		StorageAppendStats			m_lastAppend;
 };
 
 #endif

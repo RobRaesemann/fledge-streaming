@@ -26,6 +26,17 @@
 #endif
 
 #include <string_utils.h>
+#include <reading_binary_codec.h>
+#include <chrono>
+
+/**
+ * Nanoseconds elapsed between two steady clock times, for the append counters
+ */
+static inline uint64_t elapsedNs(const std::chrono::steady_clock::time_point& from,
+				 const std::chrono::steady_clock::time_point& to)
+{
+	return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count();
+}
 
 #define WORKER_THREAD_POOL	1
 // Enable worker threads for readings append and fetch
@@ -986,8 +997,32 @@ struct timeval	tStart, tEnd;
 
 	stats.readingAppend++;
 	try {
+		auto handlerStart = std::chrono::steady_clock::now();
 		payload = request->content.string();
+		m_appendCounters.bodyBytes += payload.size();
+
+		// The body is JSON unless the client sent the binary readings format
+		auto contentType = request->header.find("Content-Type");
+		if (contentType != request->header.end() &&
+			contentType->second.compare(0, strlen(READINGS_BINARY_CONTENT_TYPE),
+						READINGS_BINARY_CONTENT_TYPE) == 0)
+		{
+			m_appendCounters.binaryRequests++;
+			if (!binaryToJSONEnvelope(payload, responsePayload))
+			{
+				m_appendCounters.binaryRejected++;
+				respond(response, SimpleWeb::StatusCode::client_error_bad_request, responsePayload);
+				return;
+			}
+		}
+		else
+		{
+			m_appendCounters.jsonRequests++;
+		}
+
+		auto pluginStart = std::chrono::steady_clock::now();
 		int rval = (readingPlugin ? readingPlugin : plugin)->readingsAppend(payload);
+		m_appendCounters.pluginNs += elapsedNs(pluginStart, std::chrono::steady_clock::now());
 		if (rval != -1)
 		{
 			registry.process(payload);
@@ -1015,11 +1050,68 @@ struct timeval	tStart, tEnd;
 			mapError(responsePayload, (readingPlugin ? readingPlugin : plugin)->lastError());
 			respond(response, SimpleWeb::StatusCode::client_error_bad_request, responsePayload);
 		}
+		m_appendCounters.handlerNs += elapsedNs(handlerStart, std::chrono::steady_clock::now());
 
 		//respond(response, responsePayload);
 	} catch (exception& ex) {
 		internalError(response, ex);
 	}
+}
+
+/**
+ * Convert a binary readings body (application/x-fledge-readings) into the
+ * same JSON envelope that StorageClient sends, so that the plugin, the
+ * registry and the statistics see exactly what the JSON path delivers.
+ *
+ * @param payload	In: the binary body. Out: the JSON envelope on success
+ * @param error		Set to an HTTP 400 response body on failure
+ * @return bool		True if the body was decoded
+ */
+bool StorageApi::binaryToJSONEnvelope(string& payload, string& error)
+{
+	vector<Reading *> readings;
+	string reason;
+	auto start = std::chrono::steady_clock::now();
+	if (!ReadingBinaryCodec::decode(payload.data(), payload.size(), readings, reason))
+	{
+		string escaped;
+		for (char c : reason)
+		{
+			if (c == '"' || c == '\\')
+				escaped += '\\';
+			if ((unsigned char)c >= 0x20)
+				escaped += c;
+		}
+		error = "{ \"entryPoint\" : \"appendReadings\", \"message\" : \"Invalid binary readings payload: ";
+		error += escaped;
+		error += "\", \"retryable\" : false}";
+		Logger::getLogger()->warn("Rejected binary readings append of %lu bytes: %s",
+				payload.size(), reason.c_str());
+		return false;
+	}
+	auto decoded = std::chrono::steady_clock::now();
+	m_appendCounters.readingsDecoded += readings.size();
+
+	// Build exactly the envelope StorageClient sends for the JSON format
+	string json;
+	try {
+		json.reserve(payload.size() + payload.size() / 4 + 64);
+		ReadingBinaryCodec::toJSONEnvelope(readings, json);
+	} catch (...) {
+		for (Reading *reading : readings)
+			delete reading;
+		throw;
+	}
+	auto encoded = std::chrono::steady_clock::now();
+	for (Reading *reading : readings)
+		delete reading;
+	payload.swap(json);
+	auto freed = std::chrono::steady_clock::now();
+
+	// Freeing the decoded readings is part of the cost of decoding them
+	m_appendCounters.decodeNs += elapsedNs(start, decoded) + elapsedNs(encoded, freed);
+	m_appendCounters.reencodeNs += elapsedNs(decoded, encoded);
+	return true;
 }
 
 /**

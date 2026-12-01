@@ -146,5 +146,25 @@ class ReadingBinaryCodec {
 		 */
 		static bool	decode(const char *data, size_t length,
 					std::vector<Reading *>& out, std::string& error);
+
+		/**
+		 * Replace `out` with the JSON body that StorageClient::readingAppend
+		 * sends for `readings` in the JSON format:
+		 *
+		 *   { "readings" : [ <toJSON()>, <toJSON()>, ... ] }
+		 *
+		 * The result is byte for byte identical to joining Reading::toJSON(),
+		 * but string, integer and float datapoints, names and asset codes are
+		 * formatted directly into `out` rather than through an ostringstream
+		 * per value. Every other datapoint type, and any string that starts
+		 * with a backslash (where the shared escape() logic looks at the byte
+		 * before the string), is formatted by the original Reading/Datapoint
+		 * code. Used by the storage service to hand binary appends to plugins
+		 * that take the JSON payload.
+		 *
+		 * @param readings	The readings, may be empty
+		 * @param out		Receives the JSON body
+		 */
+		static void	toJSONEnvelope(const std::vector<Reading *>& readings, std::string& out);
 };
 #endif

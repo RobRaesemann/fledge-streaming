@@ -11,6 +11,7 @@
 #include <reading.h>
 #include <reading_set.h>
 #include <reading_stream.h>
+#include <reading_binary_codec.h>
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
 #include <management_client.h>
@@ -24,6 +25,8 @@
 #include <sys/uio.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <strings.h>
+#include <chrono>
 
 #define EXCEPTION_BUFFER_SIZE 120
 
@@ -49,7 +52,8 @@ std::mutex sto_mtx_client_map;
 /**
  * Storage Client constructor
  */
-StorageClient::StorageClient(const string& hostname, const unsigned short port) : m_streaming(false), m_management(NULL)
+StorageClient::StorageClient(const string& hostname, const unsigned short port) : m_streaming(false), m_management(NULL),
+	m_readingFormat(readingFormatFromEnv()), m_lastAppend()
 {
 	m_host = hostname;
 	m_pid = getpid();
@@ -61,7 +65,8 @@ StorageClient::StorageClient(const string& hostname, const unsigned short port) 
  * Storage Client constructor
  * stores the provided HttpClient into the map
  */
-StorageClient::StorageClient(HttpClient *client) : m_streaming(false), m_management(NULL)
+StorageClient::StorageClient(HttpClient *client) : m_streaming(false), m_management(NULL),
+	m_readingFormat(readingFormatFromEnv()), m_lastAppend()
 {
 
 	std::thread::id thread_id = std::this_thread::get_id();
@@ -169,15 +174,117 @@ bool StorageClient::readingAppend(Reading& reading)
 }
 
 /**
+ * Return the reading format selected by the FLEDGE_READING_FORMAT
+ * environment variable: "json" (the default) or "binary".
+ */
+StorageClient::ReadingFormat StorageClient::readingFormatFromEnv()
+{
+	const char *env = getenv(READING_FORMAT_ENV);
+	if (env == NULL || *env == 0 || strcasecmp(env, "json") == 0)
+	{
+		return ReadingFormatJSON;
+	}
+	if (strcasecmp(env, "binary") == 0)
+	{
+		return ReadingFormatBinary;
+	}
+	Logger::getLogger()->warn("Unsupported value '%s' for %s, readings will be sent as JSON",
+			env, READING_FORMAT_ENV);
+	return ReadingFormatJSON;
+}
+
+/**
+ * POST a block of readings to the storage service in either the JSON
+ * or the binary (application/x-fledge-readings) format, on the persistent
+ * HTTP client of this thread.
+ *
+ * @param readings		The readings to send
+ * @param binary		Send the binary format rather than JSON
+ * @param httpStatus		Set to the HTTP status code of the response
+ * @param responsePayload	Set to the response body if the status is not 200
+ * @return bool			True if the server responded 200 OK
+ */
+bool StorageClient::postReadings(const vector<Reading *>& readings, bool binary,
+				 int& httpStatus, string& responsePayload)
+{
+	std::thread::id thread_id = std::this_thread::get_id();
+	ostringstream ss;
+	sto_mtx_client_map.lock();
+	m_seqnum_map[thread_id].fetch_add(1);
+	ss << m_pid << "#" << thread_id << "_" << m_seqnum_map[thread_id].load();
+	sto_mtx_client_map.unlock();
+
+	SimpleWeb::CaseInsensitiveMultimap headers = {{"SeqNum", ss.str()}};
+
+	auto start = std::chrono::steady_clock::now();
+	string body;
+	if (binary)
+	{
+		try {
+			ReadingBinaryCodec::encode(readings, body);
+			headers.emplace("Content-Type", READINGS_BINARY_CONTENT_TYPE);
+		} catch (exception& ex) {
+			// A batch the binary format cannot carry (e.g. a value of 4GB
+			// or more) is sent as JSON instead
+			m_logger->warn("Unable to encode readings in the binary format, sending JSON: %s", ex.what());
+			binary = false;
+		}
+	}
+	if (!binary)
+	{
+		ostringstream convert;
+		convert << "{ \"readings\" : [ ";
+		for (vector<Reading *>::const_iterator it = readings.cbegin();
+						 it != readings.cend(); ++it)
+		{
+			if (it != readings.cbegin())
+			{
+				convert << ", ";
+			}
+			convert << (*it)->toJSON();
+		}
+		convert << " ] }";
+		body = convert.str();
+	}
+	auto encoded = std::chrono::steady_clock::now();
+	auto res = this->getHttpClient()->request("POST", "/storage/reading", body, headers);
+	auto done = std::chrono::steady_clock::now();
+
+	m_lastAppend.binary = binary;
+	m_lastAppend.readings = readings.size();
+	m_lastAppend.bodyBytes = body.size();
+	m_lastAppend.encodeSec = std::chrono::duration<double>(encoded - start).count();
+	m_lastAppend.requestSec = std::chrono::duration<double>(done - encoded).count();
+
+	httpStatus = atoi(res->status_code.c_str());
+	if (res->status_code.compare("200 OK") == 0)
+	{
+#if INSTRUMENT
+		m_logger->info("Appended %d readings (%s, %lu bytes) in %.3f seconds. Took %.3f seconds to build request",
+				readings.size(), binary ? "binary" : "JSON", body.size(),
+				m_lastAppend.requestSec, m_lastAppend.encodeSec);
+#endif
+		return true;
+	}
+	ostringstream resultPayload;
+	resultPayload << res->content.rdbuf();
+	responsePayload = resultPayload.str();
+	return false;
+}
+
+/**
  * Append multiple readings
+ *
+ * The body is sent as JSON unless the binary format has been selected,
+ * either by FLEDGE_READING_FORMAT=binary in the environment or by
+ * setReadingFormat(). If a binary append is rejected with a 4xx status
+ * the block is resent as JSON; if JSON is then accepted the server is
+ * assumed not to support the binary format and this client reverts to JSON.
  *
  * TODO implement a mechanism to force streamed or non-streamed mode
  */
 bool StorageClient::readingAppend(const vector<Reading *>& readings)
 {
-#if INSTRUMENT
-	struct timeval	start, t1, t2;
-#endif
 	if (m_streaming)
 	{
 		return streamReadings(readings);
@@ -201,59 +308,34 @@ bool StorageClient::readingAppend(const vector<Reading *>& readings)
 		}
 		m_logger->warn("Failed to switch to streaming mode");
 	}
+#else
+	(void)rate;
 #endif
 	static HttpClient *httpClient = this->getHttpClient(); // to initialize m_seqnum_map[thread_id] for this thread
+	(void)httpClient;
 	try {
-		std::thread::id thread_id = std::this_thread::get_id();
-		ostringstream ss;
-		sto_mtx_client_map.lock();
-		m_seqnum_map[thread_id].fetch_add(1);
-		ss << m_pid << "#" << thread_id << "_" << m_seqnum_map[thread_id].load();
-		sto_mtx_client_map.unlock();
-
-		SimpleWeb::CaseInsensitiveMultimap headers = {{"SeqNum", ss.str()}};
-
-#if INSTRUMENT
-		gettimeofday(&start, NULL);
-#endif
-		ostringstream convert;
-		convert << "{ \"readings\" : [ ";
-		for (vector<Reading *>::const_iterator it = readings.cbegin();
-						 it != readings.cend(); ++it)
+		int status = 0;
+		string responsePayload;
+		bool binary = (m_readingFormat == ReadingFormatBinary);
+		if (postReadings(readings, binary, status, responsePayload))
 		{
-			if (it != readings.cbegin())
-			{
-				convert << ", ";
-			}
-			convert << (*it)->toJSON();
-		}
-		convert << " ] }";
-#if INSTRUMENT
-		gettimeofday(&t1, NULL);
-#endif
-		auto res = this->getHttpClient()->request("POST", "/storage/reading", convert.str(), headers);
-#if INSTRUMENT
-		gettimeofday(&t2, NULL);
-#endif
-		if (res->status_code.compare("200 OK") == 0)
-		{
-#if INSTRUMENT
-			struct timeval tm;
-			timersub(&t1, &start, &tm);
-			double buildTime, requestTime;
-			buildTime = tm.tv_sec + ((double)tm.tv_usec / 1000000);
-			timersub(&t2, &t1, &tm);
-			requestTime = tm.tv_sec + ((double)tm.tv_usec / 1000000);
-			m_logger->info("Appended %d readings in %.3f seconds. Took %.3f seconds to build request", readings.size(), requestTime, buildTime);
-			m_logger->info("%.1f Readings per second, request building %.2f%% of time", readings.size() / (buildTime + requestTime),
-					(buildTime * 100) / (requestTime + buildTime));
-			m_logger->info("Request block size %dK", strlen(convert.str().c_str())/1024);
-#endif
 			return true;
 		}
-		ostringstream resultPayload;
-		resultPayload << res->content.rdbuf();
-		handleUnexpectedResponse("Append readings", res->status_code, resultPayload.str());
+		if (binary && status >= 400 && status < 500)
+		{
+			m_logger->warn("Binary readings append rejected (%d): %s. Retrying the block as JSON",
+					status, responsePayload.c_str());
+			string jsonResponse;
+			if (postReadings(readings, false, status, jsonResponse))
+			{
+				m_logger->warn("The storage service accepted JSON after rejecting the binary "
+						"readings format, reverting this client to JSON readings");
+				m_readingFormat = ReadingFormatJSON;
+				return true;
+			}
+			responsePayload = jsonResponse;
+		}
+		handleUnexpectedResponse("Append readings", to_string(status), responsePayload);
 		return false;
 	} catch (exception& ex) {
 		handleException(ex, "append readings");

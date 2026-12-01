@@ -8,6 +8,8 @@
  * The wire format is documented in reading_binary_codec.h
  */
 #include <reading_binary_codec.h>
+#include <string_utils.h>
+#include <stdio.h>
 #include <endian.h>
 #include <stdint.h>
 #include <string.h>
@@ -837,7 +839,277 @@ bool decodeMessage(const unsigned char *data, size_t length, vector<Reading *>& 
 	return true;
 }
 
+/* ------------------------------------------------------------------ *
+ * JSON envelope writer
+ * ------------------------------------------------------------------ */
+
+/**
+ * Append `s` escaped exactly as escape() in string_utils.cpp (and the
+ * identical Reading::escape / DatapointValue::escape) would. The caller
+ * guarantees `s` does not start with a backslash: for such strings that
+ * shared logic reads the byte before the string, so the caller defers to
+ * the original code instead.
+ */
+void appendEscaped(string& out, const string& s)
+{
+	if (s.find_first_of("\"\\") == string::npos)
+	{
+		out.append(s);
+	}
+	else
+	{
+		out.append(escape(s));
+	}
+}
+
+inline bool startsWithBackslash(const string& s)
+{
+	return !s.empty() && s[0] == '\\';
+}
+
+/**
+ * Format a finite double exactly as printf("%.10f") does with the default
+ * round to nearest, ties to even mode, using integer arithmetic instead of
+ * the (slow) general printf machinery.
+ *
+ * The value is m * 2^e exactly, so value * 10^10 = m * 10^10 * 2^e is
+ * computed in 128 bits and rounded to an integer, ties to even, which is
+ * what glibc does for %f. Values of 2^93 or more, NaN and infinity are not
+ * handled and return 0 so the caller falls back to snprintf.
+ *
+ * @param d	The value
+ * @param buf	At least 64 bytes; receives the text, NUL terminated
+ * @return	The length of the text, 0 if not handled
+ */
+size_t formatFixed10(double d, char *buf)
+{
+	uint64_t bits;
+	memcpy(&bits, &d, 8);
+	bool negative = (bits >> 63) != 0;
+	int biased = (int)((bits >> 52) & 0x7ff);
+	uint64_t mantissa = bits & ((1ULL << 52) - 1);
+	if (biased == 0x7ff)
+	{
+		return 0;			// NaN or infinity
+	}
+	if (biased == 0)
+	{
+		biased = 1;			// subnormal
+	}
+	else
+	{
+		mantissa |= 1ULL << 52;
+	}
+	int e = biased - 1075;			// d = mantissa * 2^e
+	const uint64_t SCALE = 10000000000ULL;	// 10^10 < 2^34
+	typedef unsigned __int128 u128;
+	u128 q;
+	if (e >= 0)
+	{
+		if (e > 40)
+		{
+			return 0;		// mantissa * 10^10 * 2^e would not fit in 128 bits
+		}
+		q = ((u128)mantissa * SCALE) << e;
+	}
+	else
+	{
+		int k = -e;
+		u128 p = (u128)mantissa * SCALE;	// < 2^87
+		if (k >= 120)
+		{
+			q = 0;			// p < 2^87 <= half of 2^k: rounds to zero
+		}
+		else
+		{
+			q = p >> k;
+			u128 rem = p & ((((u128)1) << k) - 1);
+			u128 half = ((u128)1) << (k - 1);
+			if (rem > half || (rem == half && (q & 1)))
+			{
+				q++;
+			}
+		}
+	}
+	uint64_t frac = (uint64_t)(q % SCALE);
+	u128 ip = q / SCALE;
+
+	char digits[48];
+	int nd = 0;
+	do {
+		digits[nd++] = (char)('0' + (int)(ip % 10));
+		ip /= 10;
+	} while (ip != 0);
+
+	size_t len = 0;
+	if (negative)
+	{
+		buf[len++] = '-';
+	}
+	while (nd > 0)
+	{
+		buf[len++] = digits[--nd];
+	}
+	buf[len++] = '.';
+	for (int i = 9; i >= 0; i--)
+	{
+		buf[len + (size_t)i] = (char)('0' + (int)(frac % 10));
+		frac /= 10;
+	}
+	len += 10;
+	buf[len] = 0;
+	return len;
+}
+
+/**
+ * Append a float exactly as DatapointValue::toString() formats T_FLOAT:
+ * "%.10f" into a 100 byte buffer, then trailing zeros removed, keeping
+ * one zero after the point.
+ *
+ * @return	false if the value hits a case that the original handles
+ *		with undefined behaviour (cannot happen for real values)
+ */
+bool appendFloat(string& out, double d)
+{
+	char tmp[100];
+	size_t len = formatFixed10(d, tmp);
+	if (len == 0)
+	{
+		snprintf(tmp, sizeof(tmp), "%.10f", d);
+		len = strlen(tmp);
+	}
+	if (len == 0)
+	{
+		return false;
+	}
+	if (tmp[len - 1] == '0')
+	{
+		size_t k = len;
+		while (k > 0 && tmp[k - 1] == '0')
+		{
+			k--;
+		}
+		if (k == 0)
+		{
+			return false;
+		}
+		len = k;
+		out.append(tmp, len);
+		if (tmp[len - 1] == '.')
+		{
+			out.push_back('0');
+		}
+		return true;
+	}
+	out.append(tmp, len);
+	return true;
+}
+
+/**
+ * Append one datapoint as Datapoint::toJSONProperty() would
+ */
+void appendDatapoint(string& out, Datapoint *dp)
+{
+	const string name = dp->getName();
+	if (startsWithBackslash(name))
+	{
+		out.append(dp->toJSONProperty());
+		return;
+	}
+	out.push_back('"');
+	appendEscaped(out, name);
+	out.append("\":");
+
+	DatapointValue& value = dp->getData();
+	switch (value.getType())
+	{
+	case DatapointValue::T_INTEGER:
+		{
+			char tmp[32];
+			int n = snprintf(tmp, sizeof(tmp), "%ld", value.toInt());
+			out.append(tmp, (size_t)n);
+		}
+		break;
+	case DatapointValue::T_FLOAT:
+		{
+			size_t mark = out.size();
+			if (!appendFloat(out, value.toDouble()))
+			{
+				out.resize(mark);
+				out.append(value.toString());
+			}
+		}
+		break;
+	case DatapointValue::T_STRING:
+		{
+			const string str = value.toStringValue();
+			if (startsWithBackslash(str))
+			{
+				out.append(value.toString());
+			}
+			else
+			{
+				out.push_back('"');
+				appendEscaped(out, str);
+				out.push_back('"');
+			}
+		}
+		break;
+	default:
+		out.append(value.toString());
+		break;
+	}
+}
+
+/**
+ * Append one reading as Reading::toJSON() would
+ */
+void appendReadingJSON(string& out, Reading *reading)
+{
+	const string& asset = reading->getAssetName();
+	if (startsWithBackslash(asset))
+	{
+		out.append(reading->toJSON());
+		return;
+	}
+	out.append("{\"asset_code\":\"");
+	appendEscaped(out, asset);
+	out.append("\",\"user_ts\":\"");
+	out.append(reading->getAssetDateUserTime(Reading::FMT_DEFAULT));
+	out.append("+00:00\",\"ts\":\"");
+	out.append(reading->getAssetDateTime(Reading::FMT_DEFAULT));
+	out.append("+00:00\",\"reading\":{");
+	vector<Datapoint *>& dps = reading->getReadingData();
+	for (size_t i = 0; i < dps.size(); i++)
+	{
+		if (i)
+		{
+			out.push_back(',');
+		}
+		appendDatapoint(out, dps[i]);
+	}
+	out.append("}}");
+}
+
 } // namespace
+
+/**
+ * Build the JSON readings envelope, see the header for the contract
+ */
+void ReadingBinaryCodec::toJSONEnvelope(const vector<Reading *>& readings, string& out)
+{
+	out.clear();
+	out.append("{ \"readings\" : [ ");
+	for (size_t i = 0; i < readings.size(); i++)
+	{
+		if (i)
+		{
+			out.append(", ");
+		}
+		appendReadingJSON(out, readings[i]);
+	}
+	out.append(" ] }");
+}
 
 /**
  * Encode a batch of readings, see the header for the contract

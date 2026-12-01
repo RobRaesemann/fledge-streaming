@@ -16,6 +16,8 @@
 #include <storage_registry.h>
 #include <stream_handler.h>
 #include <perfmonitors.h>
+#include <atomic>
+#include <cstdint>
 
 using namespace std;
 using HttpServer = SimpleWeb::Server<SimpleWeb::HTTP>;
@@ -81,6 +83,22 @@ class StoragePerformanceMonitor;
  * entry points in the storage API and the dispatch of those API calls to the internals
  * of the storage service and the storage plugin itself.
  */
+/**
+ * Cumulative counters for POST /storage/reading, kept for instrumentation
+ * and benchmarking. Times are in nanoseconds of steady clock.
+ */
+struct ReadingAppendCounters {
+	std::atomic<uint64_t>	jsonRequests{0};	// Appends received as JSON
+	std::atomic<uint64_t>	binaryRequests{0};	// Appends received as application/x-fledge-readings
+	std::atomic<uint64_t>	binaryRejected{0};	// Binary appends rejected as malformed (HTTP 400)
+	std::atomic<uint64_t>	readingsDecoded{0};	// Readings decoded from binary bodies
+	std::atomic<uint64_t>	bodyBytes{0};		// Request body bytes, both formats
+	std::atomic<uint64_t>	decodeNs{0};		// Binary body -> Readings
+	std::atomic<uint64_t>	reencodeNs{0};		// Readings -> JSON envelope for the plugin
+	std::atomic<uint64_t>	pluginNs{0};		// plugin readingsAppend (JSON parse + insert)
+	std::atomic<uint64_t>	handlerNs{0};		// whole StorageApi::readingAppend
+};
+
 class StorageApi {
 
 public:
@@ -134,6 +152,8 @@ public:
 		};
 
 	StoragePlugin	*getStoragePlugin() { return plugin; };
+	const ReadingAppendCounters&
+			getReadingAppendCounters() const { return m_appendCounters; };
 	StoragePerformanceMonitor
 			*getPerformanceMonitor() { return m_perfMonitor; };
 	void		worker();
@@ -159,6 +179,7 @@ private:
 	void			respond(shared_ptr<HttpServer::Response>, SimpleWeb::StatusCode, const string&);
 	void			internalError(shared_ptr<HttpServer::Response>, const exception&);
 	void			mapError(string&, PLUGIN_ERROR *);
+	bool			binaryToJSONEnvelope(string& payload, string& error);
 	StreamHandler		*streamHandler;
 	StoragePerformanceMonitor
 				*m_perfMonitor;
@@ -170,6 +191,7 @@ private:
 				m_workers;
 	unsigned int		m_workerPoolSize;
 	bool			m_shutdown;
+	ReadingAppendCounters	m_appendCounters;
 };
 
 /**

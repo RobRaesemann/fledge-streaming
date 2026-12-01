@@ -1198,3 +1198,246 @@ TEST(ReadingBinaryCodecTest, RandomMutationNeverCrashes)
 	printf("             mutation loop: %d inputs, %zu rejected, %zu accepted\n",
 			iterations, rejected, accepted);
 }
+
+// ---------------------------------------------------------------------
+// toJSONEnvelope: the storage service builds the plugin payload for binary
+// appends with it, so it must be byte identical to the JSON body that
+// StorageClient::readingAppend builds from Reading::toJSON()
+// ---------------------------------------------------------------------
+
+namespace {
+
+string referenceEnvelope(const vector<Reading *>& readings)
+{
+	string json = "{ \"readings\" : [ ";
+	for (size_t i = 0; i < readings.size(); i++)
+	{
+		if (i)
+			json += ", ";
+		json += readings[i]->toJSON();
+	}
+	json += " ] }";
+	return json;
+}
+
+void expectSameEnvelope(const vector<Reading *>& readings)
+{
+	string fast;
+	ReadingBinaryCodec::toJSONEnvelope(readings, fast);
+	ASSERT_EQ(referenceEnvelope(readings), fast);
+
+	// And after a trip through the binary format, as the server does it
+	string msg, error;
+	vector<Reading *> decoded;
+	ReadingBinaryCodec::encode(readings, msg);
+	ASSERT_TRUE(ReadingBinaryCodec::decode(msg.data(), msg.size(), decoded, error)) << error;
+	string viaBinary;
+	ReadingBinaryCodec::toJSONEnvelope(decoded, viaBinary);
+	freeReadings(decoded);
+	ASSERT_EQ(fast, viaBinary);
+}
+
+} // namespace
+
+TEST(ReadingBinaryCodecEnvelopeTest, EmptyBatch)
+{
+	vector<Reading *> none;
+	string out = "stale";
+	ReadingBinaryCodec::toJSONEnvelope(none, out);
+	ASSERT_EQ(referenceEnvelope(none), out);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, EveryDatapointType)
+{
+	vector<Reading *> in;
+	in.push_back(mkReading("everything", allTypes(true)));
+	vector<Datapoint *> dps;
+	dps.push_back(dpFloatArray("noFloats", vector<double>()));
+	dps.push_back(dpNested("emptyDict", vector<Datapoint *>(), true));
+	dps.push_back(dpNested("emptyList", vector<Datapoint *>(), false));
+	dps.push_back(dp2D("noRows", vector<vector<double> >()));
+	in.push_back(mkReading("empties", dps));
+	in.push_back(mkReading("noDatapoints", vector<Datapoint *>()));
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, Floats)
+{
+	const double values[] = {
+		0.0, -0.0, 1.0, -1.0, 0.5, 0.1, 1.0 / 3.0, 123.456, -987654.321,
+		1e-5, 1e-10, 1e-11, 4.9e-324, DBL_MIN, 12345678901234.5678,
+		1e15, 1e20, 1e100, 1e300, DBL_MAX, -DBL_MAX, 100.0, 1000.0000000001,
+		std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+		std::numeric_limits<double>::quiet_NaN()
+	};
+	vector<Datapoint *> dps;
+	for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+		dps.push_back(dpFloat("f" + to_string(i), values[i]));
+	Rng rng(42);
+	for (int i = 0; i < 500; i++)
+	{
+		double d = (double)(int64_t)rng.next() / (double)(1ULL << (rng.below(60)));
+		dps.push_back(dpFloat("r" + to_string(i), d));
+	}
+	vector<Reading *> in;
+	in.push_back(mkReading("floats", dps));
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, Integers)
+{
+	vector<Datapoint *> dps;
+	dps.push_back(dpInt("zero", 0));
+	dps.push_back(dpInt("min", LONG_MIN));
+	dps.push_back(dpInt("max", LONG_MAX));
+	dps.push_back(dpInt("neg", -42));
+	vector<Reading *> in;
+	in.push_back(mkReading("ints", dps));
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, StringsNamesAndAssetsNeedingEscapes)
+{
+	// Quotes, backslashes in every position (including first, where the
+	// shared escape() logic is deferred to), already escaped quotes,
+	// slashes, unicode, control characters and empty strings
+	const char *texts[] = {
+		"", "plain", "with \"quotes\"", "\"", "\"\"", "a\\b", "\\leading", "trailing\\",
+		"\\\"already\\\" escaped", "a\\\\b", "\\\\", "x\\/y", "/slash/", "tab\tnew\nline",
+		"\xc3\xa9t\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80", "mixed \\\" and \" and \\\\\"",
+		"\\", "a\\", "\\\"", "\"\\", "end\\\\"
+	};
+	vector<Reading *> in;
+	for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++)
+	{
+		vector<Datapoint *> dps;
+		dps.push_back(dpStr(texts[i], texts[i]));
+		dps.push_back(dpStr("value", texts[i]));
+		dps.push_back(dpInt(texts[i] + string("#n"), (long)i));
+		in.push_back(mkReading(texts[i], dps));
+	}
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, Timestamps)
+{
+	vector<Reading *> in;
+	in.push_back(mkReading("epoch", vector<Datapoint *>(1, dpInt("v", 1)), 0, 0, 0, 0));
+	in.push_back(mkReading("usec", vector<Datapoint *>(1, dpInt("v", 1)), 1700000000, 999999, 1700000001, 1));
+	in.push_back(mkReading("future", vector<Datapoint *>(1, dpInt("v", 1)), 4102444800L, 500000, 4102444800L, 7));
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, RandomReadings)
+{
+	Rng rng(7);
+	const char alphabet[] = "abcXYZ019 _-\"\\/{}[]:,.\t\xc3\xa9";
+	vector<Reading *> in;
+	for (int r = 0; r < 200; r++)
+	{
+		vector<Datapoint *> dps;
+		size_t n = rng.below(12);
+		for (size_t i = 0; i < n; i++)
+		{
+			string name;
+			size_t len = rng.below(8);
+			for (size_t k = 0; k < len; k++)
+				name += alphabet[rng.below(sizeof(alphabet) - 1)];
+			switch (rng.below(4))
+			{
+			case 0:
+				dps.push_back(dpInt(name, (long)rng.next()));
+				break;
+			case 1:
+				dps.push_back(dpFloat(name, (double)(int64_t)rng.next() / 1e6));
+				break;
+			case 2:
+				{
+					string text;
+					size_t tl = rng.below(20);
+					for (size_t k = 0; k < tl; k++)
+						text += alphabet[rng.below(sizeof(alphabet) - 1)];
+					dps.push_back(dpStr(name, text));
+				}
+				break;
+			default:
+				dps.push_back(dpFloatArray(name, vector<double>(rng.below(4), 1.5)));
+				break;
+			}
+		}
+		in.push_back(mkReading("asset" + string(1, alphabet[rng.below(sizeof(alphabet) - 1)]), dps,
+					1700000000 + (long)rng.below(100000), (long)rng.below(1000000)));
+	}
+	expectSameEnvelope(in);
+	freeReadings(in);
+}
+
+TEST(ReadingBinaryCodecEnvelopeTest, FloatFormattingMatchesPrintf)
+{
+	// toJSONEnvelope formats floats with integer arithmetic rather than
+	// snprintf("%.10f"); compare against the original for awkward values
+	static bool done = false;	// main.cpp repeats every test 200 times
+	if (done)
+		return;
+	done = true;
+	vector<double> values;
+	Rng rng(2026);
+	// Random bit patterns over the whole finite range
+	while (values.size() < 6000)
+	{
+		uint64_t bits = rng.next();
+		double d;
+		memcpy(&d, &bits, 8);
+		if (std::isfinite(d))
+			values.push_back(d);
+	}
+	// Random values at every binary exponent from subnormal to 2^100
+	for (int e = -1074; e <= 100; e++)
+	{
+		double m = 1.0 + (double)(rng.next() >> 12) / 4503599627370496.0;
+		values.push_back(ldexp(m, e));
+		values.push_back(-ldexp(m, e));
+	}
+	// Exact ties at the 10th decimal: odd multiples of 2^-11 (x * 10^10 ends in .5)
+	for (int i = 0; i < 2000; i++)
+	{
+		double d = ldexp((double)((rng.next() % 100000000ULL) | 1ULL), -11);
+		values.push_back(d);
+		values.push_back(-d);
+	}
+	// Around the 2^93 fast path limit and other edges
+	const double edges[] = { ldexp(1.0, 93), nextafter(ldexp(1.0, 93), 0.0), ldexp(1.0, 92),
+		0.00000000005, 0.00000000015, 0.99999999995, 9.99999999995, 4.9e-324, -4.9e-324,
+		0.0, -0.0, 1e-10, -1e-10, 5e-11, -5e-11, 1e28, 9007199254740993.0 };
+	for (double d : edges)
+		values.push_back(d);
+
+	const size_t perReading = 500;
+	vector<Reading *> in;
+	for (size_t start = 0; start < values.size(); start += perReading)
+	{
+		vector<Datapoint *> dps;
+		for (size_t i = start; i < values.size() && i < start + perReading; i++)
+			dps.push_back(dpFloat("v" + to_string(i), values[i]));
+		in.push_back(mkReading("floats", dps));
+	}
+	string fast;
+	ReadingBinaryCodec::toJSONEnvelope(in, fast);
+	string reference = referenceEnvelope(in);
+	if (reference != fast)
+	{
+		// Point at the first differing value to make a failure readable
+		size_t i = 0;
+		while (i < fast.size() && i < reference.size() && fast[i] == reference[i])
+			i++;
+		size_t from = i > 60 ? i - 60 : 0;
+		FAIL() << "first difference at byte " << i << "\nexpected: " << reference.substr(from, 120)
+			<< "\nactual:   " << fast.substr(from, 120);
+	}
+	freeReadings(in);
+}

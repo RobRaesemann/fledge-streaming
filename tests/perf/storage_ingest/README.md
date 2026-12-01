@@ -161,6 +161,45 @@ A stall shows as an interval that is longer than asked for with a large
 grows for the whole run (roughly 150 bytes per small reading), so check the
 space under `--workdir` before a long flat out run.
 
+### Docker constrained three way run
+
+`docker/run_docker_matrix.sh` runs the three arms (`json`, `binary-envelope`
+with `FLEDGE_BINARY_DIRECT=0`, `binary-direct`; sqlitelb) under Docker CPU and
+memory limits and then, with dockerd stopped, the same thing on the host
+without limits:
+
+    setsid nohup tests/perf/storage_ingest/docker/run_docker_matrix.sh </dev/null >/dev/null 2>&1 &
+
+* One container per run and one container at a time: `docker run --cpus <c>
+  --memory <m>g --memory-swap <m>g --network none`, configs `--cpus` 2 and 4
+  times 4, 6 and 8 GB. The client and the storage service (the forked child)
+  are in the same container. The image (`docker/Dockerfile`, debian:trixie-slim)
+  holds only runtime libraries: the executables, libraries, plugins and the
+  `sqlite3` tool are the host's, bind mounted read only at their host path.
+  The databases are on the host disk (`WORKDIR`, bind mounted), so their page
+  cache counts against the container's memory limit.
+* Matrix per config with the cells, flags and timeouts of `run_post_change.sh`
+  (arms interleaved per run), then `DURATION` (300) s sustained runs with
+  batch 1000 in the corner configs, then in the others while the projected
+  total stays within `BUDGET_S` (`SUSTAIN_OTHERS=auto|all|none`; the decision
+  is logged).
+* `docker/in_container.sh` is the container's command. It records `cpu.max`,
+  `memory.max`, `memory.swap.max` and, before and after the benchmark,
+  `cpu.stat` (`nr_periods`, `nr_throttled`, `throttled_usec`, `usage_usec`),
+  `memory.events` (`oom`, `oom_kill`), `memory.peak` and `memory.current`.
+  With the exit code (137 = killed), `docker inspect .State.OOMKilled` and the
+  host's free memory these go to `docker-<c>c-<m>g-cgroup.csv`, one row per
+  run, joined to the result rows by (config, arm, payload, batch, run).
+* Output in `OUT` (`/workspace/fledge-bench`): `docker-<c>c-<m>g-matrix.csv`,
+  `-sustain.csv`, `-sustain-intervals.csv`, `-cgroup.csv`, `host-3way-matrix.csv`,
+  `host-3way-ledger.csv`, `sustain-direct.csv`, `sustain-direct-intervals.csv`,
+  `docker-run.log`, and `DOCKER_3WAY_DONE` last. The `phase` column is
+  `docker-<c>c-<m>g`, `sustain-docker-<c>c-<m>g`, `host` or `sustain`.
+* Resumable: started again with the same `OUT`, it skips every cell that has
+  a result row or a ledger row (a failed run is in the ledger and is not
+  repeated). It starts dockerd when needed and stops it when it ends, also on
+  a signal, after removing its own containers (label `fledge-bench3w`).
+
 ## Columns
 
 | column | meaning |
